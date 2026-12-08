@@ -137,13 +137,58 @@ impl JitterBuffer {
                 .update(span as f32 - self.target_frames() as f32, frames);
         }
     }
+    pub fn next_sample(&self) -> Option<u64> {
+        self.cursor.map(|n| {
+            n.saturating_mul(FRAMES as u64)
+                .saturating_add(self.offset as u64)
+        })
+    }
+    /// Local playout follows a common 20 ms presentation deadline where a clock
+    /// estimate is available. Very jittery links can request additional headroom.
+    pub fn prepare_at(&mut self, frames: usize, source_us: Option<u64>) {
+        let Some(now) = source_us else {
+            self.prepare(frames);
+            return;
+        };
+        let Some(mut seq) = self.cursor else {
+            return;
+        };
+        let target = self.target.max(8) as u64 * 2500;
+        let mut age = now.saturating_sub(
+            seq.saturating_mul(2500)
+                .saturating_add(self.offset as u64 * 1_000_000 / 48_000),
+        );
+        // Discard obsolete complete blocks after a stall or a new clock anchor.
+        while age > target + 7500 && seq < self.high {
+            self.slots[seq as usize % SLOTS].seq = None;
+            seq += 1;
+            self.cursor = Some(seq);
+            self.played_before = seq;
+            self.offset = 0;
+            self.phase = 0.;
+            self.playing = false;
+            self.resyncs += 1;
+            age = now.saturating_sub(seq.saturating_mul(2500));
+        }
+        if age.saturating_add(5000) < target {
+            self.playing = false;
+        }
+        if !self.playing && age >= target && self.span_frames() >= self.target_frames() {
+            self.playing = true;
+            self.servo = ClockServo::default();
+        }
+        if self.playing {
+            let error = (age.min(100000) as f32 - target as f32) * 0.048;
+            self.servo.update(error, frames);
+        }
+    }
     fn at(&self, seq: u64, idx: usize) -> Option<Stereo> {
         let slot = &self.slots[seq as usize % SLOTS];
         (slot.seq == Some(seq)).then(|| slot.pcm[idx].map(|x| x as f32 / 32768.))
     }
     pub fn frame(&mut self) -> Stereo {
         let Some(seq) = self.cursor.filter(|_| self.playing) else {
-            let gain = self.fade.next(0.);
+            let gain = self.fade.release_gap();
             return self.last.map(|x| limit(x * gain));
         };
         let current = self.at(seq, self.offset);
@@ -158,7 +203,7 @@ impl JitterBuffer {
             ];
             self.fade.next(1.)
         } else {
-            self.fade.next(0.)
+            self.fade.release_gap()
         };
         self.phase += self.servo.step();
         let n = self.phase as usize;

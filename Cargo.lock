@@ -88,9 +88,9 @@ dependencies = [
  "getrandom",
  "h3-audio",
  "h3-link",
+ "h3-metrics",
  "hmac",
  "hound",
- "libc",
  "serde_json",
  "sha2",
 ]
@@ -102,6 +102,14 @@ dependencies = [
  "h3-audio",
  "hmac",
  "sha2",
+]
+
+[[package]]
+name = "h3-metrics"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows",
 ]
 
 [[package]]
@@ -118,6 +126,7 @@ name = "home3und"
 version = "0.1.0"
 dependencies = [
  "h3-audio",
+ "h3-metrics",
  "native-windows-derive",
  "native-windows-gui",
  "serde",

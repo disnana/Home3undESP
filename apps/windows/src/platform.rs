@@ -10,11 +10,10 @@ use windows::{
     core::{Result as WinResult, HSTRING, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName},
-        Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::{Audio::*, Multimedia::WAVE_FORMAT_IEEE_FLOAT},
         System::{
             Com::{StructuredStorage::PropVariantToStringAlloc, *},
-            ProcessStatus::*,
             Threading::*,
         },
         UI::Shell::PropertiesSystem::PROPERTYKEY,
@@ -22,11 +21,11 @@ use windows::{
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-pub struct Apartment;
+pub struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
 impl Apartment {
     pub fn new(model: COINIT) -> WinResult<Self> {
         unsafe { CoInitializeEx(None, model).ok()? };
-        Ok(Self)
+        Ok(Self(std::marker::PhantomData))
     }
 }
 impl Drop for Apartment {
@@ -73,12 +72,16 @@ pub fn endpoints() -> WinResult<Vec<Endpoint>> {
             .collect()
     }
 }
-pub fn defaults() -> WinResult<[String; 2]> {
+pub fn defaults() -> WinResult<[String; 3]> {
     unsafe {
         let e = enumerator()?;
         Ok([
             owned_text(e.GetDefaultAudioEndpoint(eRender, eConsole)?.GetId()?)?,
             owned_text(e.GetDefaultAudioEndpoint(eRender, eMultimedia)?.GetId()?)?,
+            owned_text(
+                e.GetDefaultAudioEndpoint(eRender, eCommunications)?
+                    .GetId()?,
+            )?,
         ])
     }
 }
@@ -98,6 +101,7 @@ pub struct Live {
     pub level: AtomicU32,
     pub frames: AtomicU32,
     pub queued: AtomicU32,
+    pub target: AtomicU32,
     pub padding: AtomicU32,
     pub ppm: AtomicI32,
     pub dsp_ns: AtomicU64,
@@ -114,6 +118,7 @@ impl Live {
             level: p.level.into(),
             frames: 0.into(),
             queued: 0.into(),
+            target: 0.into(),
             padding: 0.into(),
             ppm: 0.into(),
             dsp_ns: 0.into(),
@@ -124,22 +129,8 @@ impl Live {
     }
 }
 
-pub fn resources() -> WinResult<(u64, usize)> {
-    unsafe {
-        let handle = GetCurrentProcess();
-        let mut m = PROCESS_MEMORY_COUNTERS::default();
-        let cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        GetProcessMemoryInfo(handle, &mut m, cb)?;
-        let mut times = [FILETIME::default(); 4];
-        let [c, e, k, u] = &mut times;
-        GetProcessTimes(handle, c, e, k, u)?;
-        let v = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-        Ok((v(*k) + v(*u), m.WorkingSetSize))
-    }
-}
-
 /// All COM interfaces and leased buffers stay on this MTA thread.
-pub fn play(p: &Preset, l: &Live, expected: &[String; 2]) -> Result<()> {
+pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
     let _apt = Apartment::new(COINIT_MULTITHREADED)?;
     let e = enumerator()?;
     let front = unsafe { e.GetDevice(&HSTRING::from(&p.capture))? };
@@ -158,7 +149,6 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 2]) -> Result<()> {
     let mut delays = routes.map(|r| vec![0.; r.delay_frames]);
     let mut speakers = routes.map(Output::new);
     let mut engine = Extractor::new();
-    let mut fifo = ElasticBuffer::default();
     let mut feedback = Feedback::default();
     let mut stop_fade = Fade::default();
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
@@ -202,8 +192,10 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 2]) -> Result<()> {
         let mut period = 0;
         render.GetDevicePeriod(Some(&mut period), None)?;
         let period_frames = (period.max(0) as usize * RATE / 10_000_000).clamp(64, RATE / 4);
-        let target = (period_frames * 3).max(720);
-        let mut storage = vec![[0.; 2]; (target * 4).max(cap_max * 2)];
+        let mut target = (period_frames * 3).max(720);
+        let max_target = (target * 2).max(capacity as usize + 2);
+        let mut storage = vec![[0.; 2]; (max_target * 2).max(cap_max * 2)];
+        let mut fifo = ElasticBuffer::new(&mut storage).map_err(|_| "invalid FIFO size")?;
         out.GetBuffer(capacity)?;
         out.ReleaseBuffer(capacity, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
         capture.Start()?;
@@ -275,7 +267,7 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 2]) -> Result<()> {
                     }
                     let audio =
                         std::array::from_fn(|c| speakers[c].frame(&scene, level, &mut delays[c]));
-                    fifo.push(&mut storage, audio);
+                    fifo.push(audio);
                 }
                 l.dsp_ns.store(start.elapsed().as_nanos() as u64, Relaxed);
                 l.frames.store(count, Relaxed);
@@ -293,6 +285,7 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 2]) -> Result<()> {
                 continue;
             }
             l.queued.store(fifo.fill() as u32, Relaxed);
+            let previous_underruns = fifo.underruns;
             fifo.prepare(target, available as usize);
             let data = out.GetBuffer(available)?;
             if data.is_null() || !data.cast::<f32>().is_aligned() {
@@ -306,11 +299,15 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 2]) -> Result<()> {
             let mut gain = 1.;
             for v in dst {
                 gain = stop_fade.next(if stopping { 0. } else { 1. });
-                let frame = fifo.next(&storage).map(|x| h3_audio::limit(x * gain));
+                let frame = fifo.frame().map(|x| h3_audio::limit(x * gain));
                 v.write(frame);
                 feedback.sent(frame);
             }
             out.ReleaseBuffer(available, 0)?;
+            if fifo.underruns != previous_underruns {
+                target = (target + period_frames).min(max_target);
+            }
+            l.target.store(target as u32, Relaxed);
             l.ppm.store(fifo.servo.ppm as i32, Relaxed);
             l.underruns.store(fifo.underruns, Relaxed);
             l.overruns.store(fifo.overruns, Relaxed);

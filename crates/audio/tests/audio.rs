@@ -103,24 +103,24 @@ fn arbitrary_layout_normalizes_power_per_virtual_source() {
 }
 #[test]
 fn elastic_buffer_handles_overrun_starvation_and_restart() {
-    let mut queue = ElasticBuffer::default();
     let mut storage = [[0.; 2]; 10];
+    let mut queue = ElasticBuffer::new(&mut storage).unwrap();
     for _ in 0..12 {
-        queue.push(&mut storage, [0.25; 2]);
+        queue.push([0.25; 2]);
     }
     assert_eq!(queue.overruns, 1);
     assert_eq!(queue.fill(), 2);
     for _ in 0..6 {
-        queue.push(&mut storage, [0.25; 2]);
+        queue.push([0.25; 2]);
     }
     queue.prepare(6, 4);
-    assert!(queue.next(&storage)[0] > 0.);
+    assert!(queue.frame()[0] > 0.);
     for _ in 0..600 {
-        let v = queue.next(&storage);
+        let v = queue.frame();
         assert!(v[0].abs() <= CEILING);
     }
     assert_eq!(queue.underruns, 1);
-    assert_eq!(queue.next(&storage), [0.; 2]);
+    assert_eq!(queue.frame(), [0.; 2]);
 }
 #[test]
 fn off_fades_to_silence() {

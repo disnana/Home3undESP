@@ -10,7 +10,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-native-windows-gui = { version = "1.0.13", default-features = false, features = ["combobox", "trackbar", "animation-timer"] }
+h3-metrics.workspace = true
+native-windows-gui = { version = "1.0.13", default-features = false, features = ["combobox", "trackbar", "animation-timer", "progress-bar"] }
 windows-core = "0.58"
 native-windows-derive = "1.0.5"
-windows = { version = "0.58", features = ["implement", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_Devices_FunctionDiscovery", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_Security", "Win32_Foundation"] }
+windows = { version = "0.58", features = ["implement", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_Devices_FunctionDiscovery", "Win32_System_Threading", "Win32_Security", "Win32_Foundation"] }

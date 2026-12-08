@@ -13,7 +13,8 @@ void app_main(void) {
         return;
     }
     ESP_LOGI("home3und", "SELFTEST PASS internal_free_before=%u after=%u stack_free=%u",
-             (unsigned)before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)before,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     h3_board_start();
 }

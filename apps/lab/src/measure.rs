@@ -34,32 +34,21 @@ unsafe impl GlobalAlloc for Count {
 #[global_allocator]
 static A: Count = Count;
 
-#[cfg(target_os = "linux")]
-fn resources() -> (Option<f64>, Option<u64>) {
-    unsafe {
-        let mut usage = std::mem::MaybeUninit::uninit();
-        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
-            return (None, None);
-        }
-        let u = usage.assume_init();
-        let sec = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-        (
-            Some(sec(u.ru_utime) + sec(u.ru_stime)),
-            Some(u.ru_maxrss as u64 * 1024),
-        )
-    }
-}
-#[cfg(not(target_os = "linux"))]
-fn resources() -> (Option<f64>, Option<u64>) {
-    (None, None)
-}
-
 fn stats(ns: &mut [u64], deadline: u64) -> Value {
     ns.sort_unstable();
     let q = |p: usize| ns[(ns.len() * p).div_ceil(1000).max(1) - 1];
-    json!({"mean_ns":ns.iter().sum::<u64>() as f64/ns.len() as f64,"p50_ns":q(500),"p95_ns":q(950),"p99_ns":q(990),"p99_9_ns":q(999),"max_ns":ns.last(),"deadline_ns":deadline,"misses":ns.iter().filter(|&&v|v>deadline).count()})
+    json!({
+        "mean_ns": ns.iter().sum::<u64>() as f64/ns.len() as f64,
+        "p50_ns": q(500),
+        "p95_ns": q(950),
+        "p99_ns": q(990),
+        "p99_9_ns": q(999),
+        "max_ns": ns.last(),
+        "deadline_ns": deadline,
+        "misses": ns.iter().filter(|&&v|v>deadline).count(),
+    })
 }
-fn dsp(block: usize, count: usize, mode: Mode) -> Value {
+fn dsp(block: usize, count: usize, mode: Mode, blocks: usize) -> Value {
     let mut src = Source::new();
     let input = (0..block * 17).map(|_| src.next()).collect::<Vec<_>>();
     let speakers = (0..count)
@@ -94,8 +83,8 @@ fn dsp(block: usize, count: usize, mode: Mode) -> Value {
     for i in 0..100 {
         process(i);
     }
-    let mut ns = vec![0; 2000];
-    let cpu0 = resources().0;
+    let mut ns = vec![0; blocks];
+    let cpu0 = h3_metrics::sample();
     let wall = Instant::now();
     let alloc0 = ALLOCS.load(Relaxed);
     for (i, t) in ns.iter_mut().enumerate() {
@@ -105,10 +94,25 @@ fn dsp(block: usize, count: usize, mode: Mode) -> Value {
     }
     let allocations = ALLOCS.load(Relaxed) - alloc0;
     let elapsed = wall.elapsed().as_secs_f64();
-    let (cpu1, rss) = resources();
-    let cpu = cpu1.zip(cpu0).map(|(b, a)| b - a);
+    let end = h3_metrics::sample();
+    let rss = end.as_ref().map(|v| v.peak_resident_bytes);
+    let cpu = end
+        .as_ref()
+        .zip(cpu0)
+        .map(|(b, a)| b.cpu_100ns.saturating_sub(a.cpu_100ns) as f64 / 1e7);
     let deadline = (block as u64 * 1_000_000_000) / RATE as u64;
-    json!({"block":block,"speakers":count,"mode":format!("{mode:?}"),"blocks":ns.len(),"timing":stats(&mut ns,deadline),"allocations":allocations,"delay_storage_bytes":delay_bytes,"peak_rss_bytes":rss,"process_cpu_pct_one_core":cpu.map(|v|100.*v/elapsed),"cpu_pct_realtime_budget":cpu.map(|v|100.*v*RATE as f64/(block*ns.len()) as f64)})
+    json!({
+        "block": block,
+        "speakers": count,
+        "mode": format!("{mode:?}"),
+        "blocks": ns.len(),
+        "timing": stats(&mut ns,deadline),
+        "allocations": allocations,
+        "delay_storage_bytes": delay_bytes,
+        "peak_rss_bytes": rss,
+        "process_cpu_pct_one_core": cpu.map(|v|100.*v/elapsed),
+        "cpu_pct_realtime_budget": cpu.map(|v|100.*v*RATE as f64/(block*ns.len()) as f64),
+    })
 }
 
 fn quality(mode: Mode) -> Value {
@@ -174,9 +178,53 @@ fn quality(mode: Mode) -> Value {
                 phases[1] += y[0] as f64 * a.sin();
             }
         }
-        results.push(json!({"mode":format!("{mode:?}"),"signal":signal,"tone_hz":hz,"peak":peak,"limited_samples":clipped,"left_rms":(energy[0]/24000.).sqrt(),"left_gain_db":if ein>0. && energy[0]>0.{Some(10.*(energy[0]/ein).log10())}else{None},"lr_correlation":if energy[0]*energy[1]>0.{Some(cross/(energy[0]*energy[1]).sqrt())}else{None},"left_phase_deg":if hz>0. && energy[0]>1e-15{Some(phases[0].atan2(phases[1]).to_degrees())}else{None},"impulse_onset_frames":if signal=="impulse"{first}else{None}}));
+        results.push(json!({
+            "mode": format!("{mode:?}"),
+            "signal": signal,
+            "tone_hz": hz,
+            "peak": peak,
+            "limited_samples": clipped,
+            "left_rms": (energy[0]/24000.).sqrt(),
+            "left_gain_db": if ein>0. && energy[0]>0.{Some(10.*(energy[0]/ein).log10())}else{None},
+            "lr_correlation": if energy[0]*energy[1]>0.{Some(cross/(energy[0]*energy[1]).sqrt())}else{None},
+            "left_phase_deg": if hz>0. && energy[0]>1e-15{Some(phases[0].atan2(phases[1]).to_degrees())}else{None},
+            "impulse_onset_frames": if signal=="impulse"{first}else{None},
+        }));
     }
     json!(results)
+}
+fn latency(mode: Mode, delay_ms: f32) -> Value {
+    // Difference of two initially identical, warmed systems. A small unilateral
+    // impulse separates algorithmic onset from initial mute and adaptation.
+    let mut speaker = Speaker::rear_pair()[0];
+    speaker.delay_ms = delay_ms;
+    let mut route = [Route::default()];
+    compile_layout(&[speaker], &mut route).unwrap();
+    let mut paths = [(); 2].map(|_| {
+        (
+            Extractor::new(),
+            Output::new(route[0]),
+            vec![0.; route[0].delay_frames],
+        )
+    });
+    let mut src = Source::new();
+    let mut onset = None;
+    for n in 0..8192 {
+        let x = src.next();
+        let mut y = [0.; 2];
+        for (i, (e, o, d)) in paths.iter_mut().enumerate() {
+            let mut f = x;
+            if n == 4096 && i == 1 {
+                f[0] += 0.1;
+            }
+            y[i] = o.frame(&e.frame(f, mode, 1.), 0.12, d);
+        }
+        if n >= 4096 && (y[0] - y[1]).abs() > 1e-7 {
+            onset = Some(n - 4096);
+            break;
+        }
+    }
+    json!({"mode":format!("{mode:?}"),"configured_delay_ms":delay_ms,"differential_onset_frames":onset})
 }
 fn auth() -> Value {
     let payload = [0x55; AUDIO_BYTES - 16];
@@ -242,6 +290,7 @@ pub(crate) fn simulate(ppm: i32, impaired: bool) -> Value {
     let mut corr = 0.;
     let mut tail = 0;
     let mut first = None;
+    let alloc0 = ALLOCS.load(Relaxed);
     for i in 0..total {
         let now = (i as f64 * 2500. / (1. + ppm as f64 / 1e6)) as u64;
         while pos < events.len() && events[pos].0 <= now {
@@ -271,20 +320,68 @@ pub(crate) fn simulate(ppm: i32, impaired: bool) -> Value {
             tail += 1;
         }
     }
+    let hot_allocations = ALLOCS.load(Relaxed) - alloc0;
     let mean = corr / tail as f64;
-    json!({"model":"virtual 100 s, 3.5 ms base transit","receiver_clock_ppm":ppm,"impaired":impaired,"injected_loss":dropped,"injected_duplicates":duplicates,"replay_rejected":rejected,"reordered":reordered,"concealed_packets":jitter.lost,"late_packets":jitter.late,"resyncs":jitter.resyncs,"peak_span_frames":peak_fill,"peak_target_frames":peak_target,"first_output_frame":first,"correction_mean_last_10s_ppm":mean,"residual_ppm":mean+ppm as f64})
+    json!({
+        "loop_allocations": hot_allocations,
+        "scheduled_unprocessed": events.len()-pos,
+        "model": "virtual 100 s, 3.5 ms base transit",
+        "receiver_clock_ppm": ppm,
+        "impaired": impaired,
+        "injected_loss": dropped,
+        "injected_duplicates": duplicates,
+        "replay_rejected": rejected,
+        "reordered": reordered,
+        "concealed_packets": jitter.lost,
+        "late_packets": jitter.late,
+        "resyncs": jitter.resyncs,
+        "peak_span_frames": peak_fill,
+        "peak_target_frames": peak_target,
+        "first_output_frame": first,
+        "correction_mean_last_10s_ppm": mean,
+        "residual_ppm": mean+ppm as f64,
+    })
 }
 
-pub fn run(path: &str) -> Result<()> {
+pub fn run(path: &str, blocks: usize) -> Result<()> {
     let mut runs = Vec::new();
     for m in [Mode::MidSide, Mode::Adaptive] {
         for block in [64, 120, 256, 512] {
             for n in [2, 4, 8] {
-                runs.push(dsp(block, n, m));
+                runs.push(dsp(block, n, m, blocks));
             }
         }
     }
-    let report = json!({"schema":1,"host_os":std::env::consts::OS,"arch":std::env::consts::ARCH,"rate_hz":RATE,"seed":SEED,"profile":if cfg!(debug_assertions){"debug"}else{"release"},"extractor_bytes":size_of::<Extractor>(),"jitter_bytes":size_of::<JitterBuffer>(),"dsp":runs,"quality":[quality(Mode::MidSide),quality(Mode::Adaptive)],"auth":auth(),"network":[simulate(-300,false),simulate(300,false),simulate(300,true)]});
+    let latency: Vec<_> = [Mode::MidSide, Mode::Adaptive]
+        .into_iter()
+        .flat_map(|m| [0., 10.].map(|d| latency(m, d)))
+        .collect();
+    let cpu_model = std::env::var("PROCESSOR_IDENTIFIER").ok().or_else(|| {
+        fs::read_to_string("/proc/cpuinfo")
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("model name")?
+                    .split_once(':')
+                    .map(|(_, v)| v.trim().to_string())
+            })
+    });
+    let report = json!({
+        "schema": 1,
+        "cpu_model": cpu_model,
+        "latency": latency,
+        "host_os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "rate_hz": RATE,
+        "seed": SEED,
+        "profile": if cfg!(debug_assertions){"debug"}else{"release"},
+        "extractor_bytes": size_of::<Extractor>(),
+        "jitter_bytes": size_of::<JitterBuffer>(),
+        "dsp": runs,
+        "quality": [quality(Mode::MidSide),quality(Mode::Adaptive)],
+        "auth": auth(),
+        "network": [simulate(-300,false),simulate(300,false),simulate(300,true)],
+    });
     fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     println!("Wrote {path}");
     Ok(())

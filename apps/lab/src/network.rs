@@ -95,7 +95,12 @@ pub fn run(a: &[String]) -> Result<()> {
                     break;
                 };
                 if let Some(p) = peers.iter_mut().find(|p| p.addr == addr) {
-                    if let Some(reply) = p.master.control(&buf[..n], ms, random) {
+                    if let Some(reply) = p.master.control_at(
+                        &buf[..n],
+                        ms,
+                        Some(start.elapsed().as_micros() as u64),
+                        random,
+                    ) {
                         send(&sock, &reply, addr)?;
                     }
                 }
@@ -147,11 +152,19 @@ pub fn run(a: &[String]) -> Result<()> {
                 let Some((n, from)) = receive(&sock, &mut buf)? else {
                     break;
                 };
-                if from == addr && node.offer(&buf[..n], us / 1000) {
-                    jitter.reset();
+                if from == addr {
+                    if node.offer(&buf[..n], us / 1000) {
+                        jitter.reset();
+                    } else {
+                        node.timing(&buf[..n], us / 1000);
+                    }
                 }
             }
-            jitter.prepare(FRAMES);
+            jitter.prepare_at(
+                FRAMES,
+                node.source_offset_us(us / 1000)
+                    .map(|v| us.saturating_add_signed(v)),
+            );
             for _ in 0..FRAMES {
                 write_frame(&mut w, jitter.frame())?;
             }

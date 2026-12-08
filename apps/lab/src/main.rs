@@ -8,7 +8,13 @@ use std::{env, error::Error, fs::File, io::BufWriter, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Writer = hound::WavWriter<BufWriter<File>>;
-const HELP:&str="h3-lab bench REPORT.json\nh3-lab demo OUTPUT.wav [adaptive|ms|off]\nh3-lab render INPUT.wav OUTPUT.wav [adaptive|ms|off]\nh3-lab master BIND SECONDS PEER KEYFILE [PEER KEYFILE ...]\nh3-lab node BIND SECONDS MASTER KEYFILE OUT.wav\nAudio: stereo, 48000 Hz. Each peer key file contains exactly 32 random bytes.";
+const HELP: &str = "h3-lab bench REPORT.json [BLOCKS]
+h3-lab demo OUTPUT.wav [adaptive|ms|off]
+h3-lab render INPUT.wav OUTPUT.wav [adaptive|ms|off]
+h3-lab master BIND SECONDS PEER KEYFILE [PEER KEYFILE ...]
+h3-lab node BIND SECONDS MASTER KEYFILE OUT.wav
+
+Use stereo 48000 Hz audio and a separate 32-byte binary key file per peer.";
 
 fn mode(s: Option<&String>) -> Result<Mode> {
     match s.map(String::as_str).unwrap_or("adaptive") {
@@ -81,7 +87,13 @@ fn render(input: &str, output: &str, mode: Mode) -> Result<()> {
 }
 fn run(a: &[String]) -> Result<()> {
     match a.first().map(String::as_str) {
-        Some("bench") if a.len() == 2 => measure::run(&a[1]),
+        Some("bench") if (2..=3).contains(&a.len()) => {
+            let blocks = a.get(2).map(|s| s.parse()).transpose()?.unwrap_or(2000);
+            if !(1000..=1_000_000).contains(&blocks) {
+                return Err("benchmark blocks must be 1000..1000000".into());
+            }
+            measure::run(&a[1], blocks)
+        }
         Some("demo") if (2..=3).contains(&a.len()) => {
             let mut w = writer(&a[1])?;
             let mut rear = Rear::new();

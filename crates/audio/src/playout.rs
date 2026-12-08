@@ -8,6 +8,11 @@ impl Fade {
     pub const fn new() -> Self {
         Self { gain: 0. }
     }
+    /// Conceal short transport gaps within one millisecond.
+    pub fn release_gap(&mut self) -> f32 {
+        self.gain = (self.gain - 1. / 48.).max(0.);
+        self.gain
+    }
     pub fn next(&mut self, target: f32) -> f32 {
         if !(0.0..=1.).contains(&target) {
             self.gain = 0.;
@@ -35,9 +40,9 @@ impl ClockServo {
     }
     pub fn update(&mut self, error: f32, frames: usize) {
         let dt = frames as f32 / RATE as f32;
-        self.filtered += (error - self.filtered) * (dt / 0.35).min(1.);
-        self.integral = (self.integral + 0.8 * self.filtered * dt).clamp(-1500., 1500.);
-        self.ppm = (6. * self.filtered + self.integral).clamp(-2000., 2000.);
+        self.filtered += (error - self.filtered) * (dt / 1.2).min(1.);
+        self.integral = (self.integral + 0.12 * self.filtered * dt).clamp(-1500., 1500.);
+        self.ppm = (3. * self.filtered + self.integral).clamp(-2000., 2000.);
     }
     pub fn step(&self) -> f32 {
         1. + self.ppm * 1e-6
@@ -45,8 +50,8 @@ impl ClockServo {
 }
 
 /// Single-owner clock-domain bridge for capture and render on one audio worker.
-#[derive(Default)]
-pub struct ElasticBuffer {
+pub struct ElasticBuffer<'a> {
+    storage: &'a mut [Stereo],
     read: usize,
     len: usize,
     phase: f32,
@@ -57,7 +62,24 @@ pub struct ElasticBuffer {
     last: Stereo,
     ramp: Fade,
 }
-impl ElasticBuffer {
+impl<'a> ElasticBuffer<'a> {
+    pub fn new(storage: &'a mut [Stereo]) -> Result<Self, crate::InvalidSetting> {
+        if storage.len() < 4 {
+            return Err(crate::InvalidSetting);
+        }
+        Ok(Self {
+            storage,
+            read: 0,
+            len: 0,
+            phase: 0.,
+            primed: false,
+            servo: ClockServo::default(),
+            underruns: 0,
+            overruns: 0,
+            last: [0.; 2],
+            ramp: Fade::default(),
+        })
+    }
     pub fn fill(&self) -> usize {
         self.len
     }
@@ -68,36 +90,33 @@ impl ElasticBuffer {
         self.primed = false;
         self.servo = ClockServo::default();
     }
-    pub fn push(&mut self, storage: &mut [Stereo], v: Stereo) {
-        if storage.len() < 4 {
-            return;
-        }
-        if self.len == storage.len() {
+    pub fn push(&mut self, v: Stereo) {
+        if self.len == self.storage.len() {
             self.overruns += 1;
             self.flush();
         }
-        storage[(self.read + self.len) % storage.len()] = v;
+        self.storage[(self.read + self.len) % self.storage.len()] = v;
         self.len += 1;
     }
     pub fn prepare(&mut self, target: usize, frames: usize) {
-        if !self.primed && self.len >= target.max(3) {
+        if !self.primed && self.len >= target.max(frames.saturating_add(2)).max(3) {
             self.primed = true;
         }
         if self.primed {
             self.servo.update(self.len as f32 - target as f32, frames);
         }
     }
-    pub fn next(&mut self, storage: &[Stereo]) -> Stereo {
+    pub fn frame(&mut self) -> Stereo {
         if self.primed && self.len < 3 {
             self.underruns += 1;
             self.flush();
         }
         if !self.primed {
-            let gain = self.ramp.next(0.);
+            let gain = self.ramp.release_gap();
             return self.last.map(|x| limit(x * gain));
         }
-        let a = storage[self.read];
-        let b = storage[(self.read + 1) % storage.len()];
+        let a = self.storage[self.read];
+        let b = self.storage[(self.read + 1) % self.storage.len()];
         self.last = [
             a[0] + (b[0] - a[0]) * self.phase,
             a[1] + (b[1] - a[1]) * self.phase,
@@ -105,7 +124,7 @@ impl ElasticBuffer {
         self.phase += self.servo.step();
         let n = self.phase as usize;
         self.phase -= n as f32;
-        self.read = (self.read + n) % storage.len();
+        self.read = (self.read + n) % self.storage.len();
         self.len -= n;
         let gain = self.ramp.next(1.);
         self.last.map(|x| limit(x * gain))

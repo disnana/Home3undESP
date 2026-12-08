@@ -10,7 +10,7 @@ use windows::{
 #[implement(IMMNotificationClient)]
 struct Callback {
     devices: [Vec<u16>; 2],
-    defaults: [Vec<u16>; 2],
+    defaults: [Vec<u16>; 3],
     changed: Arc<AtomicBool>,
 }
 
@@ -45,8 +45,12 @@ impl IMMNotificationClient_Impl for Callback_Impl {
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, id: &PCWSTR) -> Result<()> {
-        if flow == eRender && (role == eConsole || role == eMultimedia) {
-            let i = usize::from(role == eMultimedia);
+        if flow == eRender && (role == eConsole || role == eMultimedia || role == eCommunications) {
+            let i = if role == eCommunications {
+                2
+            } else {
+                usize::from(role == eMultimedia)
+            };
             if id.is_null() || unsafe { id.as_wide() } != self.defaults[i] {
                 self.stop();
             }
@@ -67,7 +71,7 @@ impl Watch {
     pub fn register(
         e: &IMMDeviceEnumerator,
         devices: [&str; 2],
-        defaults: &[String; 2],
+        defaults: &[String; 3],
     ) -> Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let callback: IMMNotificationClient = Callback {
@@ -95,6 +99,35 @@ impl Drop for Watch {
             let _ = self
                 .enumerator
                 .UnregisterEndpointNotificationCallback(&self.callback);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::HSTRING;
+    #[test]
+    fn unrelated_removal_is_ignored_and_default_change_latches_stop() {
+        let changed = Arc::new(AtomicBool::new(false));
+        let cb: IMMNotificationClient = Callback {
+            devices: ["front", "rear"].map(|s| s.encode_utf16().collect()),
+            defaults: ["front", "front", "front"].map(|s| s.encode_utf16().collect()),
+            changed: changed.clone(),
+        }
+        .into();
+        unsafe {
+            cb.OnDeviceRemoved(&HSTRING::from("unrelated")).unwrap();
+            cb.OnDefaultDeviceChanged(eRender, eConsole, &HSTRING::from("front"))
+                .unwrap();
+            assert!(!changed.load(Ordering::Acquire));
+            cb.OnDefaultDeviceChanged(eRender, eConsole, &HSTRING::from("rear"))
+                .unwrap();
+            assert!(changed.load(Ordering::Acquire));
+            changed.store(false, Ordering::Release);
+            cb.OnDeviceStateChanged(&HSTRING::from("rear"), DEVICE_STATE_UNPLUGGED)
+                .unwrap();
+            assert!(changed.load(Ordering::Acquire));
         }
     }
 }

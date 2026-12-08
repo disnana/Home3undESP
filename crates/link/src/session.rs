@@ -29,6 +29,8 @@ struct Pending {
 pub struct MasterPeer {
     root: Mac256,
     pending: Option<Pending>,
+    recent_clients: [Option<Nonce>; 8],
+    next_client: usize,
     active: Option<Session>,
     last_seen: u64,
     last_offer: Option<u64>,
@@ -39,6 +41,8 @@ impl MasterPeer {
         Self {
             root: keyed(key),
             pending: None,
+            recent_clients: [None; 8],
+            next_client: 0,
             active: None,
             last_seen: 0,
             last_offer: None,
@@ -60,10 +64,26 @@ impl MasterPeer {
         ms: u64,
         random: impl FnOnce() -> Nonce,
     ) -> Option<Control> {
+        self.control_at(p, ms, None, random)
+    }
+
+    /// Source time is microseconds on the ADC sample timeline (packet zero = 0).
+    pub fn control_at(
+        &mut self,
+        p: &[u8],
+        ms: u64,
+        source_us: Option<u64>,
+        random: impl FnOnce() -> Nonce,
+    ) -> Option<Control> {
         let (op, c, s) = parse(p)?;
         match op {
             b'H' => {
                 if s != [0; 16]
+                    || self.recent_clients.contains(&Some(c))
+                    || self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.client != c && ms.saturating_sub(p.at) <= 2000)
                     || self.last_offer.is_some_and(|v| ms.saturating_sub(v) < 250)
                     || !authentic(&self.root, &p[..36], &p[36..])
                 {
@@ -92,6 +112,8 @@ impl MasterPeer {
                 {
                     return None;
                 }
+                self.recent_clients[self.next_client] = Some(c);
+                self.next_client = (self.next_client + 1) % self.recent_clients.len();
                 self.active = Some(Session::derive(&self.root, c, s));
                 self.last_seen = ms;
                 self.heartbeat = 0;
@@ -105,8 +127,14 @@ impl MasterPeer {
                     && count > self.heartbeat
                     && authentic(&session.auth, &p[..36], &p[36..])
                 {
+                    let reply = source_us.map(|us| {
+                        let mut stamp = [0; 16];
+                        stamp[..8].copy_from_slice(&us.to_le_bytes());
+                        control(&session.auth, b'T', c, stamp)
+                    });
                     self.heartbeat = count;
                     self.last_seen = ms;
+                    return reply;
                 }
                 None
             }
@@ -115,7 +143,15 @@ impl MasterPeer {
     }
 }
 
+struct ClockSample {
+    offset_us: i64,
+    at_ms: u64,
+    rtt_ms: u64,
+}
+
 pub struct NodePeer {
+    clock: Option<ClockSample>,
+    acknowledged: u64,
     root: Mac256,
     client: Nonce,
     server: Option<Nonce>,
@@ -130,6 +166,8 @@ impl NodePeer {
     pub fn new(key: &Key, client: Nonce) -> Self {
         Self {
             root: keyed(key),
+            clock: None,
+            acknowledged: 0,
             client,
             server: None,
             session: None,
@@ -149,6 +187,8 @@ impl NodePeer {
             && ms.saturating_sub(self.last_audio.unwrap_or(self.offer_at)) > 1000
         {
             self.client = random();
+            self.clock = None;
+            self.acknowledged = 0;
             self.server = None;
             self.session = None;
             self.last_audio = None;
@@ -188,9 +228,61 @@ impl NodePeer {
         self.last_send = None;
         true
     }
+    /// Estimate the ADC sample timeline from a signed response to our latest heartbeat.
+    /// The half-RTT approximation assumes symmetric transport. Discard stale/high RTT.
+    pub fn timing(&mut self, p: &[u8], ms: u64) -> bool {
+        let Some((b'T', id, stamp)) = parse(p) else {
+            return false;
+        };
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        let count = u64::from_le_bytes(id[8..].try_into().unwrap());
+        if !self.connected()
+            || id[..8] != session.id
+            || count != self.heartbeat
+            || count <= self.acknowledged
+            || !authentic(&session.auth, &p[..36], &p[36..])
+        {
+            return false;
+        }
+        let Some(sent) = self.last_send else {
+            return false;
+        };
+        self.acknowledged = count;
+        let rtt = ms.saturating_sub(sent);
+        if rtt > 40
+            || self
+                .clock
+                .as_ref()
+                .is_some_and(|x| ms.saturating_sub(x.at_ms) < 1200 && rtt > x.rtt_ms + 1)
+        {
+            return false;
+        }
+        let source = u64::from_le_bytes(stamp[..8].try_into().unwrap());
+        let midpoint = sent.saturating_mul(1000).saturating_add(rtt * 500);
+        let Ok(offset_us) = i64::try_from(i128::from(source) - i128::from(midpoint)) else {
+            return false;
+        };
+        self.clock = Some(ClockSample {
+            offset_us,
+            at_ms: ms,
+            rtt_ms: rtt,
+        });
+        true
+    }
+    pub fn source_offset_us(&self, local_ms: u64) -> Option<i64> {
+        self.clock
+            .as_ref()
+            .filter(|x| local_ms.saturating_sub(x.at_ms) <= 2000)
+            .map(|x| x.offset_us)
+    }
     /// Returns authenticated sequence and borrowed interleaved PCM16LE.
     pub fn audio<'a>(&mut self, p: &'a [u8], ms: u64) -> Option<(u64, &'a [u8])> {
         let frame = self.session.as_ref()?.open(p, &mut self.replay)?;
+        if self.last_audio.is_none() {
+            self.last_send = None;
+        }
         self.last_audio = Some(ms);
         Some(frame)
     }

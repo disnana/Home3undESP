@@ -14,7 +14,10 @@ for series in report["quality"]:
         assert sample["peak"] <= 0.75
         if sample["signal"] in ("mono", "silence"):
             assert sample["peak"] < 1e-5
+for sample in report["latency"]:
+    assert sample["differential_onset_frames"] == round(sample["configured_delay_ms"] * 48)
 for net in report["network"]:
+    assert net["loop_allocations"] == 0
     assert abs(net["residual_ppm"]) < 80
     assert net["peak_span_frames"] <= 16 * 120
     if net["impaired"]:

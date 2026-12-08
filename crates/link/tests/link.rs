@@ -50,7 +50,7 @@ fn forged_hellos_do_not_consume_valid_allowance_or_evict_peer() {
     assert!(n.offer(&o, 0));
     let confirm = n.poll(0, || [4; 16]).unwrap();
     m.control(&confirm, 1, || panic!());
-    let _ = m.control(&h, 400, || [6; 16]);
+    assert!(m.control(&h, 400, || panic!()).is_none());
     m.control(&confirm, 401, || panic!());
     let mut raw = [0; AUDIO_BYTES];
     m.session(402).unwrap().seal(7, &[[0; 2]; FRAMES], &mut raw);
@@ -102,4 +102,46 @@ fn reorder_loss_and_jitter_growth_are_bounded() {
     j.insert(100, &pcm, 90000);
     assert_eq!(j.resyncs, 1);
     assert_eq!(j.span_frames(), FRAMES);
+}
+
+#[test]
+fn authenticated_clock_uses_midpoint_and_rejects_replayed_estimates() {
+    let (mut m, mut n) = peers();
+    let mut raw = [0; AUDIO_BYTES];
+    m.session(0)
+        .unwrap()
+        .seal(4000, &[[12; 2]; FRAMES], &mut raw);
+    assert!(n.audio(&raw, 1000).is_some());
+    let ping = n.poll(1000, || panic!()).unwrap();
+    let pong = m
+        .control_at(&ping, 1003, Some(11_003_000), || panic!())
+        .unwrap();
+    let mut bad = pong;
+    bad[20] ^= 1;
+    assert!(!n.timing(&bad, 1006));
+    assert!(n.timing(&pong, 1006));
+    assert_eq!(n.source_offset_us(1006), Some(10_000_000));
+    assert!(!n.timing(&pong, 1008));
+    assert_eq!(n.source_offset_us(4000), None);
+}
+
+#[test]
+fn different_transit_and_join_times_share_a_source_frame_deadline() {
+    let mut nodes = [JitterBuffer::new(), JitterBuffer::new()];
+    for tick in 0..160u64 {
+        for (i, (join, transit)) in [(0, 1), (30, 3)].into_iter().enumerate() {
+            if tick >= join + transit {
+                let seq = tick - transit;
+                nodes[i].insert(seq, &[12; FRAMES * 4], tick * 2500);
+            }
+            nodes[i].prepare_at(FRAMES, Some(tick * 2500));
+            for _ in 0..FRAMES {
+                nodes[i].frame();
+            }
+        }
+        if tick >= 42 {
+            assert_eq!(nodes[0].next_sample(), nodes[1].next_sample());
+            assert_eq!(nodes[0].next_sample(), Some((tick + 1 - 8) * FRAMES as u64));
+        }
+    }
 }

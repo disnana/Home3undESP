@@ -17,8 +17,9 @@ struct Worker {
     live: Arc<Live>,
     thread: thread::JoinHandle<std::result::Result<(), String>>,
     devices: [String; 2],
-    defaults: [String; 2],
+    defaults: [String; 3],
     stop_reason: Option<String>,
+    next_route_check: Instant,
 }
 #[derive(Default, NwgUi)]
 pub struct Panel {
@@ -145,6 +146,12 @@ pub struct Panel {
     #[nwg_control(text: "")]
     #[nwg_layout_item(layout: grid, row: 10, col: 0, col_span: 8)]
     meter: nwg::Label,
+    #[nwg_control(text:"FIFO / 目標")]
+    #[nwg_layout_item(layout:grid,row:14,col:0,col_span:2)]
+    fill_label: nwg::Label,
+    #[nwg_control(parent:window,range:0..100)]
+    #[nwg_layout_item(layout:grid,row:14,col:2,col_span:6)]
+    fill: nwg::ProgressBar,
     #[nwg_control(text: "")]
     #[nwg_layout_item(layout: grid, row: 11, col: 0, col_span: 8)]
     timing: nwg::Label,
@@ -356,6 +363,7 @@ impl Panel {
                 devices: ids,
                 defaults,
                 stop_reason: None,
+                next_route_check: Instant::now() + Duration::from_secs(2),
             })
         };
         match start() {
@@ -394,7 +402,8 @@ impl Panel {
         nwg::stop_thread_dispatch();
     }
     fn tick(&self) {
-        if let Ok((cpu, bytes)) = platform::resources() {
+        if let Some(usage) = h3_metrics::sample() {
+            let (cpu, bytes) = (usage.cpu_100ns, usage.resident_bytes);
             let now = Instant::now();
             if let Some((t, c)) = self.last_cpu.replace(Some((now, cpu))) {
                 self.system.set_text(&format!(
@@ -421,20 +430,33 @@ impl Panel {
                     .or(w.stop_reason)
                     .unwrap_or_else(|| "停止中".into()),
             );
+            self.fill.set_pos(0);
             self.meter.set_text("");
             self.timing.set_text("");
             return;
         }
-        if !w.live.stop.load(Relaxed)
-            && (platform::defaults().ok().as_ref() != Some(&w.defaults)
-                || !w.devices.iter().all(|d| platform::active(d)))
-        {
-            w.stop_reason =
-                Some("端点または既定経路が変わりました。再選択して開始してください".into());
-            w.live.stop.store(true, Relaxed);
+        if !w.live.stop.load(Relaxed) && Instant::now() >= w.next_route_check {
+            w.next_route_check = Instant::now() + Duration::from_secs(2);
+            if platform::defaults().ok().as_ref() != Some(&w.defaults)
+                || !w.devices.iter().all(|d| platform::active(d))
+            {
+                w.stop_reason =
+                    Some("端点または既定経路が変わりました。再選択して開始してください".into());
+                w.live.stop.store(true, Relaxed);
+            }
         }
         let l = &w.live;
-        self.meter.set_text(&format!("取り込み FIFO {} frames    出力待ち {} frames    補正 {:+} ppm    欠乏 / 超過 / 不連続 {} / {} / {}",l.queued.load(Relaxed),l.padding.load(Relaxed),l.ppm.load(Relaxed),l.underruns.load(Relaxed),l.overruns.load(Relaxed),l.gaps.load(Relaxed)));
+        self.fill
+            .set_pos((l.queued.load(Relaxed) * 100 / l.target.load(Relaxed).max(1)).min(100));
+        self.meter.set_text(&format!("取り込み FIFO {} / 目標 {} frames    出力待ち {} frames    補正 {:+} ppm    欠乏 / 超過 / 不連続 {} / {} / {}",
+            l.queued.load(Relaxed),
+            l.target.load(Relaxed),
+            l.padding.load(Relaxed),
+            l.ppm.load(Relaxed),
+            l.underruns.load(Relaxed),
+            l.overruns.load(Relaxed),
+            l.gaps.load(Relaxed),
+        ));
         self.timing.set_text(&format!(
             "音声処理 {:.1} µs / {} frames    バッファ遅延推定 {:.1} ms",
             l.dsp_ns.load(Relaxed) as f64 / 1000.,
@@ -450,7 +472,7 @@ pub fn run() -> AppResult<()> {
     let panel = Panel::build_ui(Default::default())?;
     panel.init();
     if env::args().any(|v| v == "--self-test") {
-        platform::resources()?;
+        h3_metrics::sample().ok_or("process statistics unavailable")?;
         platform::endpoints()?;
         panel.read()?;
         return Ok(());

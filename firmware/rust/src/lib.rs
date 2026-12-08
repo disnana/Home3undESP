@@ -45,14 +45,18 @@ pub struct Config {
 struct Block {
     seq: u64,
     arrival: u64,
+    clock_offset: i64,
     epoch: u32,
     pcm: [Pcm; PEERS],
 }
+const _: () =
+    assert!(core::mem::size_of::<Config>() == 76 && core::mem::offset_of!(Block, pcm) == 28);
 impl Block {
     fn empty() -> Self {
         Self {
             seq: 0,
             arrival: 0,
+            clock_offset: i64::MIN,
             epoch: 0,
             pcm: [[[0; 2]; FRAMES]; PEERS],
         }
@@ -103,6 +107,7 @@ fn master_audio(c: &Config) -> bool {
                     sample(o.frame(&scene, c.gain_percent as f32 / 100., &mut []));
             }
         }
+        block.arrival = us().saturating_sub(2500);
         // Queue full: drop a block, preserve the capture timestamp.
         unsafe { h3_enqueue(&block) };
         block.seq += 1;
@@ -131,10 +136,19 @@ fn master_network(c: &Config) {
             if n <= 0 {
                 break;
             }
-            if let Some(p) = peers
-                .get_mut(i)
-                .and_then(|p| p.control(&datagram[..n as usize], now, random))
-            {
+            if let Some(p) = peers.get_mut(i).and_then(|p| {
+                p.control_at(
+                    &datagram[..n as usize],
+                    now,
+                    (block.arrival != 0).then(|| {
+                        block
+                            .seq
+                            .saturating_mul(2500)
+                            .saturating_add(us().saturating_sub(block.arrival))
+                    }),
+                    random,
+                )
+            }) {
                 unsafe { h3_send(false, i, p.as_ptr(), p.len()) };
             }
         }
@@ -166,6 +180,7 @@ fn node_network(c: &Config) {
                 }
                 block.seq = seq;
                 block.arrival = now;
+                block.clock_offset = peer.source_offset_us(now / 1000).unwrap_or(i64::MIN);
                 unsafe { h3_enqueue(&block) };
             }
         }
@@ -177,6 +192,8 @@ fn node_network(c: &Config) {
             }
             if peer.offer(&buf[..n as usize], now / 1000) {
                 block.epoch = block.epoch.wrapping_add(1);
+            } else {
+                peer.timing(&buf[..n as usize], now / 1000);
             }
         }
         unsafe { h3_yield() };
@@ -201,7 +218,11 @@ fn node_audio(c: &Config) -> bool {
                 unsafe { core::slice::from_raw_parts(block.pcm[0].as_ptr().cast(), FRAMES * 4) };
             jitter.insert(block.seq, bytes, block.arrival);
         }
-        jitter.prepare(FRAMES);
+        jitter.prepare_at(
+            FRAMES,
+            (block.clock_offset != i64::MIN)
+                .then(|| us().saturating_add_signed(block.clock_offset)),
+        );
         for frame in &mut output {
             *frame = jitter
                 .frame()
@@ -213,6 +234,8 @@ fn node_audio(c: &Config) -> bool {
     }
 }
 
+/// # Safety
+/// IDF passes its immutable, initialized h3_config for the lifetime of this task.
 #[no_mangle]
 pub unsafe extern "C" fn h3_audio_task(config: *const Config) -> bool {
     let c = unsafe { &*config };
@@ -222,6 +245,8 @@ pub unsafe extern "C" fn h3_audio_task(config: *const Config) -> bool {
         _ => false,
     }
 }
+/// # Safety
+/// Same lifetime as the audio task; the socket and queue must already be initialized.
 #[no_mangle]
 pub unsafe extern "C" fn h3_network_task(config: *const Config) {
     let c = unsafe { &*config };

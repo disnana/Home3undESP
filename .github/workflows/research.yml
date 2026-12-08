@@ -36,15 +36,18 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "GUI self-test failed ($($p.ExitCode))" }
           python scripts/udp_smoke.py target/release/h3-lab.exe
       - if: runner.os == 'Windows'
+        run: target/release/h3-lab.exe bench results.json
+      - if: runner.os == 'Windows'
+        run: python scripts/check_report.py results.json
+      - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: home3und-windows-x64
           path: target/release/home3und.exe
           if-no-files-found: error
-      - if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: linux-benchmarks
+          name: ${{ runner.os }}-benchmarks
           path: results.json
   esp32s3:
     runs-on: ubuntu-24.04
@@ -61,6 +64,7 @@ jobs:
           bash firmware/install-tools.sh "$RUNNER_TEMP/xtensa"
       - name: Cross-build and check the serial self-test
         run: |
+          set -o pipefail
           source "$RUNNER_TEMP/idf/export.sh"
           export PATH="$RUNNER_TEMP/xtensa/qemu/bin:$PATH"
           bash firmware/build.sh

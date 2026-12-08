@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/audio", "crates/link", "apps/lab", "apps/windows"]
+members = ["crates/audio", "crates/link", "crates/metrics", "apps/lab", "apps/windows"]
 exclude = ["firmware/rust"]
 
 [workspace.package]
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 h3-audio = { path = "crates/audio" }
 h3-link = { path = "crates/link" }
+h3-metrics = { path = "crates/metrics" }
 libm = { version = "0.2", default-features = false }
 hmac = { version = "0.12", default-features = false }
 sha2 = { version = "0.10", default-features = false }
