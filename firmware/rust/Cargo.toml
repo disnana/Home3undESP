@@ -1,0 +1,17 @@
+[package]
+name = "h3-firmware"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+h3-audio = { path = "../../crates/audio" }
+h3-link = { path = "../../crates/link" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+codegen-units = 1

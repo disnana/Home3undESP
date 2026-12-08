@@ -1,0 +1,9 @@
+/target/
+/firmware/rust/target/
+/firmware/build*/
+/firmware/sdkconfig*
+!/firmware/sdkconfig.defaults
+*.wav
+*.nvs
+*.key
+/.artifacts/

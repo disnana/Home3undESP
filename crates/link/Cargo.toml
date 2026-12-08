@@ -1,0 +1,10 @@
+[package]
+name = "h3-link"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+h3-audio.workspace = true
+hmac.workspace = true
+sha2.workspace = true

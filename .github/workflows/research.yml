@@ -1,0 +1,76 @@
+name: Research builds
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  host:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path firmware/rust/Cargo.toml -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace --release
+      - if: runner.os == 'Linux'
+        run: |
+          python3 scripts/udp_smoke.py target/release/h3-lab
+          target/release/h3-lab bench results.json
+          python3 scripts/check_report.py results.json
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Service AudioEndpointBuilder
+          Start-Service Audiosrv
+          $p = Start-Process target/release/home3und.exe -ArgumentList '--self-test' -PassThru
+          if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'GUI self-test timed out' }
+          if ($p.ExitCode -ne 0) { throw "GUI self-test failed ($($p.ExitCode))" }
+          python scripts/udp_smoke.py target/release/h3-lab.exe
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: home3und-windows-x64
+          path: target/release/home3und.exe
+          if-no-files-found: error
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-benchmarks
+          path: results.json
+  esp32s3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install IDF, Xtensa Rust and Espressif QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libslirp0 libsdl2-2.0-0 libgcrypt20 libpixman-1-0 ninja-build cmake python3-venv
+          git clone --branch v5.4.3 --depth 1 --shallow-submodules --recursive --jobs 4 https://github.com/espressif/esp-idf.git "$RUNNER_TEMP/idf"
+          "$RUNNER_TEMP/idf/install.sh" esp32s3
+          bash firmware/install-tools.sh "$RUNNER_TEMP/xtensa"
+      - name: Cross-build and check the serial self-test
+        run: |
+          source "$RUNNER_TEMP/idf/export.sh"
+          export PATH="$RUNNER_TEMP/xtensa/qemu/bin:$PATH"
+          bash firmware/build.sh
+          python firmware/qemu_test.py | tee qemu.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32s3-research
+          path: |
+            qemu.log
+            firmware/build/home3und.bin
+            firmware/build/bootloader/bootloader.bin
+            firmware/build/partition_table/partition-table.bin
+            firmware/build/flash_args

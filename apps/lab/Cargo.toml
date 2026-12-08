@@ -1,0 +1,17 @@
+[package]
+name = "h3-lab"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+h3-audio.workspace = true
+h3-link.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom = "0.2"
+hound = "3.5"
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
