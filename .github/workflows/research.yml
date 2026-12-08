@@ -21,6 +21,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: python scripts/bt_probe.py self-test
+      - run: python scripts/test_virtual_wasapi.py
       - run: cargo build --locked --workspace --release
       - if: runner.os == 'Linux'
         run: |

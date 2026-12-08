@@ -7,13 +7,15 @@ use h3_audio::Stereo;
 struct Signature {
     wave: u64,
     energy: u64,
-    level: f32,
 }
 #[derive(Default)]
 struct Fingerprint {
     count: u32,
     sum: f32,
     power: f32,
+    // Low-pass waveform and high-frequency energy before sampling their
+    // directions at 1 kHz. Capture and render rarely share a 48-frame boundary.
+    smooth: [[f32; 2]; 3],
     prev_sample: f32,
     prev_mean: f32,
     prev_power: f32,
@@ -28,17 +30,32 @@ impl Fingerprint {
         let diff = x - self.prev_sample;
         self.power += diff * diff;
         self.prev_sample = x;
+        if !self.count.is_multiple_of(12) {
+            return None;
+        }
+        let mut features = [self.sum / 12., self.power];
+        self.power = 0.;
+        self.sum = 0.;
+        // Three 60 Hz poles at a 4 kHz feature rate. This filter operates
+        // only on the detector and adds no delay to the audible signal.
+        for stage in &mut self.smooth {
+            for (previous, sample) in stage.iter_mut().zip(&mut features) {
+                *previous += 0.09 * (*sample - *previous);
+                if previous.abs() < 1e-24 {
+                    *previous = 0.;
+                }
+                *sample = *previous;
+            }
+        }
         if self.count < 48 {
             return None;
         }
-        let mean = self.sum / 48.;
+        let [mean, power] = features;
         self.level += 0.05 * (mean.abs() - self.level);
         self.bits.wave = (self.bits.wave << 1) | u64::from(mean > self.prev_mean);
-        self.bits.energy = (self.bits.energy << 1) | u64::from(self.power > self.prev_power);
+        self.bits.energy = (self.bits.energy << 1) | u64::from(power > self.prev_power);
         self.prev_mean = mean;
-        self.prev_power = self.power;
-        self.power = 0.;
-        self.sum = 0.;
+        self.prev_power = power;
         self.count = 0;
         self.windows += 1;
         // A repeating tone is ambiguous at every multiple of its period.
@@ -47,7 +64,6 @@ impl Fingerprint {
             changes.count_ones() <= 2
         });
         if self.windows >= 64 && self.level > 0.00015 && !periodic {
-            self.bits.level = self.level;
             Some(self.bits)
         } else {
             None
@@ -57,7 +73,11 @@ impl Fingerprint {
 
 const HISTORY: usize = 768;
 const CHANNELS: usize = 3;
-type Entry = [Option<Signature>; CHANNELS];
+#[derive(Clone, Copy, Default)]
+struct Entry {
+    channels: [Option<Signature>; CHANNELS],
+    stereo_level: f32,
+}
 pub struct Feedback {
     attenuated_only: bool,
     input: [Fingerprint; CHANNELS],
@@ -74,7 +94,7 @@ impl Default for Feedback {
             attenuated_only: false,
             input: Default::default(),
             output: Default::default(),
-            history: vec![[None; CHANNELS]; HISTORY].into_boxed_slice(),
+            history: vec![Entry::default(); HISTORY].into_boxed_slice(),
             write: 0,
             matches: 0,
             previous_lag: 0,
@@ -82,7 +102,7 @@ impl Default for Feedback {
         }
     }
 }
-fn observe(track: &mut [Fingerprint; CHANNELS], [l, r]: Stereo) -> Entry {
+fn observe(track: &mut [Fingerprint; CHANNELS], [l, r]: Stereo) -> [Option<Signature>; CHANNELS] {
     let channels = [l, r, 0.5 * (l + r)];
     std::array::from_fn(|i| track[i].push(channels[i]))
 }
@@ -96,9 +116,12 @@ impl Feedback {
         }
     }
     pub fn sent(&mut self, frame: Stereo) {
-        let entry = observe(&mut self.output, frame);
+        let channels = observe(&mut self.output, frame);
         if self.output[0].count == 0 {
-            self.history[self.write] = entry;
+            self.history[self.write] = Entry {
+                channels,
+                stereo_level: self.output[0].level.max(self.output[1].level),
+            };
             self.write = (self.write + 1) % HISTORY;
         }
     }
@@ -107,19 +130,23 @@ impl Feedback {
         if self.input[0].count != 0 || !self.input[0].windows.is_multiple_of(64) {
             return false;
         }
+        let stereo_level = self.input[0].level.max(self.input[1].level);
         let mut best = None;
         for (i, query) in input.iter().enumerate() {
             let Some(query) = query else {
                 continue;
             };
             for (idx, entry) in self.history.iter().enumerate() {
-                for (j, reference) in entry.iter().enumerate() {
+                // A repeated dry phrase can have the same waveform on both
+                // channels at different pan gains. Compare the whole stereo
+                // level before looking for swapped or inverted waveforms.
+                if self.attenuated_only && stereo_level > 0.68 * entry.stereo_level {
+                    continue;
+                }
+                for (j, reference) in entry.channels.iter().enumerate() {
                     let Some(p) = reference else {
                         continue;
                     };
-                    if self.attenuated_only && query.level > 0.68 * p.level {
-                        continue;
-                    }
                     let d = (query.wave ^ p.wave).count_ones();
                     let wave = d.min(64 - d);
                     if wave > 5 {

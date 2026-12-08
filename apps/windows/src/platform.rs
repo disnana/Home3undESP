@@ -1,4 +1,5 @@
 use crate::{
+    capture_timeline::{bridge, CaptureTimeline},
     feedback::Feedback,
     levels::{Front, RearGain},
     render_output::RenderOutput,
@@ -113,6 +114,8 @@ pub struct Live {
     pub front_level: AtomicU32,
     pub rear_boost_db: AtomicU32,
     pub front_host_frames: AtomicU32,
+    pub front_rate: AtomicU32,
+    pub front_period: AtomicU32,
     pub front_silent_skipped: AtomicU64,
     pub front_underruns: AtomicU64,
     pub front_overflow_dropped: AtomicU64,
@@ -145,6 +148,8 @@ impl Live {
             front_level: p.front_level.into(),
             rear_boost_db: p.rear_boost_db.into(),
             front_host_frames: 0.into(),
+            front_rate: 0.into(),
+            front_period: 0.into(),
             front_silent_skipped: 0.into(),
             front_underruns: 0.into(),
             front_overflow_dropped: 0.into(),
@@ -203,7 +208,7 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
     let mut boost = RearGain::default();
     let mut feedback = Feedback::default();
     let mut front_feedback = dual.then(Feedback::direct);
-    let bt = p.output_profile == OutputProfile::Bluetooth;
+    let bt = p.output_profile != OutputProfile::Standard;
     let capture_event = Event::new()?;
     unsafe {
         let (capture, capture_driven) = wasapi::capture(&source, bt.then_some(capture_event.0))?;
@@ -225,6 +230,10 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             None => None,
         };
         l.rate.store(rear.stream.rate as u32, Relaxed);
+        if let Some((f, _)) = &front {
+            l.front_rate.store(f.stream.rate as u32, Relaxed);
+            l.front_period.store(f.stream.period as u32, Relaxed);
+        }
         l.period.store(rear.stream.period as u32, Relaxed);
         l.path.store(rear.stream.path as u32, Relaxed);
         if let Ok(latency) = rear.stream.client.GetStreamLatency() {
@@ -242,6 +251,9 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
         }
         let _task = bt.then(wasapi::AudioTask::register).flatten();
         let mut next_capture_poll = Instant::now();
+        let mut capture_pending = false;
+        let mut timeline = CaptureTimeline::default();
+        let mut last_input = [0.; 2];
         let capture_tick = Duration::from_secs_f64(period as f64 / RATE as f64);
         capture.Start()?;
         rear.start()?;
@@ -249,12 +261,13 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             f.start()?;
         }
         loop {
-            let event = WaitForMultipleObjects(&events, false, 250);
-            if event == WAIT_TIMEOUT {
+            let wait_ms = if capture_pending { 0 } else { 250 };
+            let event = WaitForMultipleObjects(&events, false, wait_ms);
+            if event == WAIT_TIMEOUT && !capture_pending {
                 return Err("端点からの通知が途切れました".into());
             }
             let first = event.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-            if first >= events.len() {
+            if event != WAIT_TIMEOUT && first >= events.len() {
                 return Err("端点イベントに失敗しました".into());
             }
             // WaitForMultipleObjects consumes only the first signalled auto-reset
@@ -263,8 +276,9 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             let rear_ready = ready(0);
             let front_ready = dual && ready(1);
             let now = Instant::now();
+            let capture_ready = capture_driven && ready(events.len() - 1);
             let poll_capture =
-                !capture_driven || ready(events.len() - 1) || now >= next_capture_poll;
+                capture_pending || !capture_driven || capture_ready || now >= next_capture_poll;
             if poll_capture {
                 next_capture_poll = now + capture_tick;
             }
@@ -286,29 +300,42 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             }
 
             let mut got = 0;
-            for _ in 0..if poll_capture && !stopping { 8 } else { 0 } {
+            let mut packets = 0;
+            // Interleave short capture batches with both render deadlines. A
+            // still-backlogged client is polled again without waiting an event.
+            const BATCH: usize = 2;
+            for _ in 0..if poll_capture && !stopping { BATCH } else { 0 } {
                 if rec.GetNextPacketSize()? == 0 {
                     break;
                 }
                 let mut data = ptr::null_mut();
                 let mut count = 0;
                 let mut flags = 0;
-                rec.GetBuffer(&mut data, &mut count, &mut flags, None, None)?;
+                let mut position = 0;
+                rec.GetBuffer(&mut data, &mut count, &mut flags, Some(&mut position), None)?;
+                if count == 0 {
+                    rec.ReleaseBuffer(0)?;
+                    break;
+                }
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                 if count as usize > cap_max
-                    || (count > 0
-                        && !silent
-                        && (data.is_null() || !data.cast::<f32>().is_aligned()))
+                    || (!silent && (data.is_null() || !data.cast::<f32>().is_aligned()))
                 {
                     rec.ReleaseBuffer(count)?;
                     return Err("取り込みバッファが不正です".into());
                 }
-                let samples = if silent || count == 0 {
+                let samples = if silent {
                     &[][..]
                 } else {
                     slice::from_raw_parts(data.cast::<[f32; 2]>(), count as usize)
                 };
-                if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+                let discontinuity = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                let trusted = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
+                let gap = timeline.missing(trusted.then_some(position), count, discontinuity);
+                if discontinuity {
+                    l.gaps.fetch_add(1, Relaxed);
+                }
+                if gap.is_none() {
                     rear.reset();
                     if let Some((f, direct)) = &mut front {
                         f.reset();
@@ -318,20 +345,22 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                     for s in &mut speakers {
                         s.reset();
                     }
-                    l.gaps.fetch_add(1, Relaxed);
                 }
-                rear.reserve_packet(count as usize);
+                let missing = gap.unwrap_or(0);
+                let produced = missing + count as usize;
+                rear.reserve_packet(produced);
                 if let Some((f, _)) = &mut front {
-                    f.reserve_packet(count as usize);
+                    f.reserve_packet(produced);
                 }
                 let start = Instant::now();
                 let mut fault = None;
-                for pair in samples
+                let captured = samples
                     .iter()
                     .copied()
                     .chain(std::iter::repeat([0.; 2]))
-                    .take(count as usize)
-                {
+                    .take(count as usize);
+                let first = samples.first().copied().unwrap_or([0.; 2]);
+                for pair in bridge(last_input, first, missing).chain(captured) {
                     if feedback.captured(pair)
                         || front_feedback.as_mut().is_some_and(|g| g.captured(pair))
                     {
@@ -343,8 +372,8 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                         fault = Some("異常な入力サンプルを検出しました");
                         break;
                     }
-                    if let Some((f, direct)) = &mut front {
-                        f.fifo.push(direct.frame(scene.direct, front_level));
+                    if let Some((f, _)) = &mut front {
+                        f.fifo.push(scene.direct);
                     }
                     scene.ambient = boost.apply(scene.ambient);
                     rear.fifo.push(std::array::from_fn(|c| {
@@ -352,13 +381,16 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                     }));
                 }
                 l.dsp_ns.store(start.elapsed().as_nanos() as u64, Relaxed);
-                l.frames.store(count, Relaxed);
-                got += count as usize;
+                last_input = samples.last().copied().unwrap_or([0.; 2]);
+                l.frames.store(produced as u32, Relaxed);
+                got += produced;
+                packets += 1;
                 rec.ReleaseBuffer(count)?;
                 if let Some(reason) = fault {
                     return Err(reason.into());
                 }
             }
+            capture_pending = packets == BATCH && rec.GetNextPacketSize()? > 0;
             rear.buffering.capture_batch(got);
             // Match the software portion of the two playout paths in source
             // frames, allowing each endpoint its own driver padding and clock.
@@ -366,22 +398,36 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                 f.buffering.capture_batch(got);
                 rear.buffering.host_goal().max(f.buffering.host_goal())
             });
-            rear.service(rear_ready, got != 0, stopping, shared_host, |v| {
-                feedback.sent(v)
-            })?;
+            rear.service(
+                rear_ready,
+                got != 0,
+                stopping,
+                shared_host,
+                |v| v,
+                |v| feedback.sent(v),
+            )?;
             let mut drained = rear.drain_until;
-            if let (Some((f, _)), Some(guard)) = (&mut front, &mut front_feedback) {
+            if let (Some((f, direct)), Some(guard)) = (&mut front, &mut front_feedback) {
                 let dry_scale = if front_level > 0. {
                     1. / front_level
                 } else {
                     0.
                 };
-                f.service(front_ready, got != 0, stopping, shared_host, |v| {
-                    guard.sent(v.map(|x| x * dry_scale))
-                })?;
+                // WASAPI loopback may stop supplying packets when the player
+                // pauses. Clock the delay on render so the last sound plays out.
+                f.service(
+                    front_ready,
+                    got != 0,
+                    stopping,
+                    shared_host,
+                    |v| direct.frame(v, front_level),
+                    |v| guard.sent(v.map(|x| x * dry_scale)),
+                )?;
                 l.front_host_frames.store(f.host_frames() as u32, Relaxed);
                 l.front_silent_skipped.store(f.silent_skipped, Relaxed);
-                l.front_underruns.store(f.fifo.underruns, Relaxed);
+                if !stopping {
+                    l.front_underruns.store(f.fifo.underruns, Relaxed);
+                }
                 l.front_overflow_dropped.store(f.overflow_dropped, Relaxed);
                 drained = drained.zip(f.drain_until).map(|(a, b)| a.max(b));
             }
@@ -390,7 +436,10 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             l.host_frames.store(rear.host_frames() as u32, Relaxed);
             l.target.store(rear.fifo_goal(shared_host) as u32, Relaxed);
             l.ppm.store(rear.fifo.servo.ppm as i32, Relaxed);
-            l.underruns.store(rear.fifo.underruns, Relaxed);
+            // A user stop intentionally drains the FIFO during its fade.
+            if !stopping {
+                l.underruns.store(rear.fifo.underruns, Relaxed);
+            }
             l.overruns.store(rear.fifo.overruns, Relaxed);
             l.skipped.store(rear.silent_skipped, Relaxed);
             l.overflow_dropped.store(rear.overflow_dropped, Relaxed);

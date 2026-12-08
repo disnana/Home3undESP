@@ -120,6 +120,7 @@ impl<'a> RenderOutput<'a> {
         captured: bool,
         stopping: bool,
         shared_host: Option<usize>,
+        mut process: impl FnMut(Stereo) -> Stereo,
         mut sent: impl FnMut(Stereo),
     ) -> Result<()> {
         if self.drain_until.is_some() {
@@ -178,7 +179,7 @@ impl<'a> RenderOutput<'a> {
             let mut gain = 1.;
             let mut next = || {
                 gain = self.stop_fade.next(if stopping { 0. } else { 1. });
-                let frame = self.fifo.frame().map(|x| limit(x * gain));
+                let frame = self.fifo.frame_with(&mut process).map(|x| limit(x * gain));
                 sent(frame);
                 frame
             };

@@ -4,7 +4,10 @@ use std::sync::{
 };
 use windows::{
     core::{implement, Result, PCWSTR},
-    Win32::{Media::Audio::*, UI::Shell::PropertiesSystem::PROPERTYKEY},
+    Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_ContainerId, Media::Audio::*,
+        UI::Shell::PropertiesSystem::PROPERTYKEY,
+    },
 };
 
 #[implement(IMMNotificationClient)]
@@ -57,7 +60,14 @@ impl IMMNotificationClient_Impl for Callback_Impl {
         }
         Ok(())
     }
-    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+    fn OnPropertyValueChanged(&self, id: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
+        // A mode/profile switch can change the format of an active endpoint.
+        // Gain or friendly-name updates do not require an audio restart.
+        if (*key == PKEY_AudioEngine_DeviceFormat || *key == PKEY_Device_ContainerId)
+            && self.selected(id)
+        {
+            self.stop();
+        }
         Ok(())
     }
 }
@@ -132,6 +142,23 @@ mod tests {
             assert!(changed.load(Ordering::Acquire));
             changed.store(false, Ordering::Release);
             cb.OnDeviceStateChanged(&HSTRING::from("rear"), DEVICE_STATE_UNPLUGGED)
+                .unwrap();
+            assert!(changed.load(Ordering::Acquire));
+            // A reconnect never clears this latch or silently restarts.
+            cb.OnDeviceAdded(&HSTRING::from("rear")).unwrap();
+            cb.OnDeviceStateChanged(&HSTRING::from("rear"), DEVICE_STATE_ACTIVE)
+                .unwrap();
+            assert!(changed.load(Ordering::Acquire));
+            changed.store(false, Ordering::Release);
+            cb.OnPropertyValueChanged(&HSTRING::from("unrelated"), PKEY_AudioEngine_DeviceFormat)
+                .unwrap();
+            cb.OnPropertyValueChanged(
+                &HSTRING::from("front"),
+                windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+            )
+            .unwrap();
+            assert!(!changed.load(Ordering::Acquire));
+            cb.OnPropertyValueChanged(&HSTRING::from("front"), PKEY_AudioEngine_DeviceFormat)
                 .unwrap();
             assert!(changed.load(Ordering::Acquire));
         }

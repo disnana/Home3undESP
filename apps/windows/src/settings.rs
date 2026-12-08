@@ -7,6 +7,16 @@ pub enum OutputProfile {
     #[default]
     Standard,
     Bluetooth,
+    BluetoothStable,
+}
+impl OutputProfile {
+    pub fn period_ms(self) -> Option<u32> {
+        match self {
+            Self::Standard => None,
+            Self::Bluetooth => Some(4),
+            Self::BluetoothStable => Some(8),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,7 +30,7 @@ pub enum Routing {
 pub const MAX_FRONT_MS: u32 = 500;
 pub const MAX_REAR_DB: u32 = 12;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Channel {
     pub azimuth: f32,
@@ -28,7 +38,7 @@ pub struct Channel {
     pub trim: f32,
     pub delay_ms: f32,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preset {
     pub capture: String,
@@ -104,6 +114,31 @@ pub struct Endpoint {
     pub id: String,
     pub name: String,
     pub container: Option<String>,
+}
+impl Endpoint {
+    pub fn label(&self, devices: &[Self]) -> String {
+        let mut peers = devices
+            .iter()
+            .filter(|d| d.id != self.id && d.name == self.name)
+            .peekable();
+        if peers.peek().is_none() {
+            return self.name.clone();
+        }
+        // Paired devices of the same model often share a friendly name. Show
+        // part of the opaque endpoint ID, which survives list reordering.
+        fn suffix(id: &str) -> &str {
+            let id = id.trim_end_matches('}');
+            let start = id.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
+            &id[start..]
+        }
+        let short = suffix(&self.id);
+        let tag = if peers.any(|d| suffix(&d.id) == short) {
+            &self.id
+        } else {
+            short
+        };
+        format!("[{tag}] {}", self.name)
+    }
 }
 fn distinct(a: &Endpoint, b: &Endpoint) -> Result<(), String> {
     if a.id.is_empty() || b.id.is_empty() || a.id.eq_ignore_ascii_case(&b.id) {

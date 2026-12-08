@@ -1,6 +1,32 @@
 use crate::{feedback::Feedback, settings::*};
 
 #[test]
+fn identical_friendly_names_remain_distinguishable_after_reordering() {
+    let new = |id: &str, name: &str| Endpoint {
+        id: id.into(),
+        name: name.into(),
+        container: None,
+    };
+    let mut endpoints = vec![
+        new("end-L-12345678}", "Speaker"),
+        new("end-R-34567890}", "Speaker"),
+        new("end-capture", "Cable"),
+    ];
+    assert_eq!(endpoints[2].label(&endpoints), "Cable");
+    let l = endpoints[0].label(&endpoints);
+    let r = endpoints[1].label(&endpoints);
+    assert_ne!(l, r);
+    endpoints.swap(0, 1);
+    assert_eq!(endpoints[0].label(&endpoints), r);
+    assert_eq!(endpoints[1].label(&endpoints), l);
+    endpoints[0].id = "end-R-12345678}".into();
+    assert_ne!(
+        endpoints[0].label(&endpoints),
+        endpoints[1].label(&endpoints)
+    );
+}
+
+#[test]
 fn routes_reject_same_device_container_and_default_output() {
     let a = Endpoint {
         id: "ABC".into(),
@@ -49,6 +75,7 @@ fn preset_roundtrip_rejects_bad_distance_gain_and_delay() {
 fn old_presets_keep_standard_buffering_and_new_ones_select_bluetooth() {
     let p: Preset = serde_json::from_str("{}").unwrap();
     assert_eq!(p.output_profile, OutputProfile::Standard);
+    assert_eq!(p.output_profile.period_ms(), None);
     assert_eq!(
         (p.routing, p.front_delay_ms, p.rear_boost_db),
         (Routing::RearOnly, 0, 0)
@@ -56,6 +83,9 @@ fn old_presets_keep_standard_buffering_and_new_ones_select_bluetooth() {
     let saved = serde_json::to_string(&Preset::default()).unwrap();
     let p: Preset = serde_json::from_str(&saved).unwrap();
     assert_eq!(p.output_profile, OutputProfile::Bluetooth);
+    assert_eq!(p.output_profile.period_ms(), Some(4));
+    let stable: Preset = serde_json::from_str(r#"{"output_profile":"bluetooth_stable"}"#).unwrap();
+    assert_eq!(stable.output_profile.period_ms(), Some(8));
 }
 #[test]
 fn delayed_mirrored_signal_trips_feedback_guard_but_silence_does_not() {
@@ -84,6 +114,30 @@ fn delayed_mirrored_signal_trips_feedback_guard_but_silence_does_not() {
 }
 
 #[test]
+fn feedback_guard_handles_submillisecond_offsets_and_channel_swaps() {
+    for fraction in [3, 12, 24, 33, 45] {
+        let mut g = Feedback::default();
+        let mut ring = vec![[0.; 2]; 50 * 48 + fraction];
+        let mut seed = 299u32;
+        let mut detected = false;
+        for i in 0..96000 {
+            let sample = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as f32 / u32::MAX as f32 - 0.5) * 0.2
+            });
+            let slot = i % ring.len();
+            let previous = std::mem::replace(&mut ring[slot], sample);
+            g.sent(sample);
+            if g.captured([-0.25 * previous[1], 0.]) {
+                detected = true;
+                break;
+            }
+        }
+        assert!(detected, "missed a return delayed by {} frames", ring.len());
+    }
+}
+
+#[test]
 fn direct_guard_allows_a_repeated_dry_phrase_and_detects_an_attenuated_return() {
     let mut seed = 713u32;
     let pattern: Vec<_> = (0..12000)
@@ -103,6 +157,23 @@ fn direct_guard_allows_a_repeated_dry_phrase_and_detects_an_attenuated_return() 
             detected |= guard.captured(input.map(|x| x * level));
         }
         assert_eq!(detected, expect_return);
+    }
+}
+
+#[test]
+fn panning_a_repeated_mono_phrase_does_not_trigger_the_direct_guard() {
+    let mut seed = 7819u32;
+    let phrase: Vec<_> = (0..12000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as f32 / u32::MAX as f32 - 0.5) * 0.55
+        })
+        .collect();
+    let pan = |x: f32| [x, 0.25 * x];
+    let mut guard = Feedback::direct();
+    for i in 0..96000 {
+        guard.sent(pan(phrase[(i + phrase.len() - 48 * 40) % phrase.len()]));
+        assert!(!guard.captured(pan(phrase[i % phrase.len()])));
     }
 }
 
@@ -153,6 +224,7 @@ fn stream_between_named_virtual_endpoints() {
         output_profile: match std::env::var("H3_TEST_PROFILE").as_deref() {
             Ok("standard") => OutputProfile::Standard,
             Ok("bluetooth") | Err(_) => OutputProfile::Bluetooth,
+            Ok("stable") => OutputProfile::BluetoothStable,
             _ => panic!("unknown virtual test profile"),
         },
         ..Preset::default()
@@ -200,7 +272,8 @@ fn stream_between_named_virtual_endpoints() {
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
-    let used = h3_metrics::sample().unwrap().cpu_100ns - cpu.cpu_100ns;
+    let end_usage = h3_metrics::sample().unwrap();
+    let used = end_usage.cpu_100ns - cpu.cpu_100ns;
     live.stop.store(true, Relaxed);
     worker.join().unwrap().unwrap();
     assert!(queue.len() >= 100);
@@ -217,6 +290,9 @@ fn stream_between_named_virtual_endpoints() {
         "front_fifo_underruns":live.front_underruns.load(Relaxed),
         "front_capacity_dropped_frames": live.front_overflow_dropped.load(Relaxed),
         "front_silent_shortened_frames": live.front_silent_skipped.load(Relaxed),
+        "front_rate": live.front_rate.load(Relaxed),
+        "front_period_frames": live.front_period.load(Relaxed),
+        "resident_bytes_at_end": end_usage.resident_bytes,
         "dual_output":dual, "applied_front_delay_ms":live.front_delay_ms.load(Relaxed),
         "applied_rear_boost_db":live.rear_boost_db.load(Relaxed),
         "last_fifo_frames":live.queued.load(Relaxed), "last_target_frames":live.target.load(Relaxed),

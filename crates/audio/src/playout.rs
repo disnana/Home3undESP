@@ -152,13 +152,18 @@ impl<'a> ElasticBuffer<'a> {
         }
     }
     pub fn frame(&mut self) -> Stereo {
+        self.frame_with(|v| v)
+    }
+    /// Process the interpolated sample before the mandatory output limiter.
+    /// Also clocks a downstream delay line when the source FIFO runs dry.
+    pub fn frame_with(&mut self, process: impl FnOnce(Stereo) -> Stereo) -> Stereo {
         if self.primed && self.len < 3 {
             self.underruns += 1;
             self.flush();
         }
         if !self.primed {
             let gain = self.ramp.release_gap();
-            return self.last.map(|x| limit(x * gain));
+            return process(self.last.map(|x| x * gain)).map(limit);
         }
         let a = self.storage[self.read];
         let b = self.storage[(self.read + 1) % self.storage.len()];
@@ -172,6 +177,6 @@ impl<'a> ElasticBuffer<'a> {
         self.read = (self.read + n) % self.storage.len();
         self.len -= n;
         let gain = self.ramp.next(1.);
-        self.last.map(|x| limit(x * gain))
+        process(self.last.map(|x| x * gain)).map(limit)
     }
 }

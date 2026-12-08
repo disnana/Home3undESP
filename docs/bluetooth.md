@@ -1,10 +1,10 @@
 # Bluetooth 後方スピーカーの低遅延再生
 
-Windows の「出力設定」で **Bluetooth 低遅延** を選びます。「後方のみ」は前方の通常再生を取得し、「前後 2 出力」は別の取り込み元の音を前後へ送ります。最初は前後の追加遅延を 0 ms にします。標準プロファイルとは停止してから同じ音源・配置・音量で比較できます。[モードと調整手順](windows.md)
+Windows の「出力設定」で **Bluetooth 安定**（目標周期 8 ms）と **Bluetooth 低遅延**（4 ms）を選べます。音飛びを調べるときは安定設定から始めます。「後方のみ」は前方の通常再生を取得し、「前後 2 出力」は別の取り込み元の音を前後へ送ります。最初は前後の追加遅延を 0 ms にします。標準プロファイルとは停止してから同じ音源・配置・音量で比較できます。[モードと調整手順](windows.md)
 
 ### Windows 側で短縮する区間
 
-1. 後方端点の共有ミックス形式を照会します。48 kHz または 44.1 kHz のステレオ float32 であれば、`IAudioClient3::GetSharedModeEnginePeriod` の最小・最大・刻みから約 4 ms の有効な周期を選びます。同じ端点を使う他アプリが周期を固定している場合は、現在の有効な周期でも試します。4 ms を目安にしたのは、低性能 PC で極端に短い周期の起床を避けるためです。短周期を使える機器はドライバーに依存します。制御する各出力について個別に周期を要求します。[Microsoft の低遅延オーディオ解説](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio) · [InitializeSharedAudioStream の契約](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream)
+1. 後方端点の共有ミックス形式を照会します。48 kHz または 44.1 kHz のステレオ float32 であれば、`IAudioClient3::GetSharedModeEnginePeriod` の最小・最大・刻みから約 4 ms または 8 ms の有効な周期を選びます。同じ端点を使う他アプリが周期を固定している場合は、現在の有効な周期でも試します。8 ms 設定では 1 秒あたりの起床回数を減らし、遅れて起床してもドライバーに再生できる音が残る時間を延ばします。短周期を使える機器はドライバーに依存します。制御する各出力について個別に周期を要求します。[Microsoft の低遅延オーディオ解説](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio) · [InitializeSharedAudioStream の契約](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream)
 2. 短周期の初期化が通らないときはネイティブ形式の通常共有モードに移り、形式が合わないときは 48 kHz の共有変換に移ります。失敗したクライアントは解放します。全経路で後方に提出する量を制限します。GUI に実際に開けた経路を表示します。`IAudioClient3` の周期は初期化に成功した要求値、通常共有時は共有エンジンの照会値またはドライバーの既定周期です。
 3. 取り込み通知と出力通知を 1 本の音声スレッドで待ちます。ループバックのイベント登録が使えない端点も、出力通知のたびに取り込みを処理できます。Windows の MMCSS に「Audio」タスクとして登録を試み、終了時に解除します。新しいデバイス接続や省電力の復帰は引き続き手動開始です。
 4. 後方へ最初に積む無音と通常時の書き込み量は、初期値で出力周期の 2 倍が上限です。端点の容量が小さいときはその容量を使います。取り込み FIFO の初期目標は、取り込みが 2 回分まとめて来る場合と出力 1 周期を比べ、大きい方に補間用の余裕を加えます。出力にまだ音が残っている間は、遅れて届く取り込みイベントでも追加の実音を書けます。

@@ -115,9 +115,9 @@ pub struct Render {
     pub period: usize,
     pub path: Path,
 }
-fn render_client(device: &IMMDevice, profile: OutputProfile) -> Result<IAudioClient> {
+fn render_client(device: &IMMDevice, media: bool) -> Result<IAudioClient> {
     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
-    if profile == OutputProfile::Bluetooth {
+    if media {
         if let Ok(c) = client.cast::<IAudioClient2>() {
             let props = AudioClientProperties {
                 cbSize: size_of::<AudioClientProperties>() as u32,
@@ -141,6 +141,7 @@ impl Render {
         format: &Format,
         rate: usize,
         event: HANDLE,
+        period_ms: u32,
     ) -> Option<Self> {
         let api = probe.cast::<IAudioClient3>().ok()?;
         let (mut default, mut quantum, mut min, mut max) = (0, 0, 0, 0);
@@ -148,10 +149,10 @@ impl Render {
             api.GetSharedModeEnginePeriod(format.0, &mut default, &mut quantum, &mut min, &mut max)
                 .ok()?;
         }
-        let wanted = legal_period(quantum, min, max, rate as u32)?;
+        let wanted = legal_period(quantum, min, max, rate as u32, period_ms)?;
         let current = current_period(&api, rate).filter(|p| *p != wanted);
         for period in [Some(wanted), current].into_iter().flatten() {
-            let client = render_client(device, OutputProfile::Bluetooth).ok()?;
+            let client = render_client(device, true).ok()?;
             let fresh = client.cast::<IAudioClient3>().ok()?;
             unsafe {
                 if fresh
@@ -178,11 +179,11 @@ impl Render {
         }
         None
     }
-    fn native(device: &IMMDevice, event: HANDLE) -> Option<Self> {
-        let client = render_client(device, OutputProfile::Bluetooth).ok()?;
+    fn native(device: &IMMDevice, event: HANDLE, period_ms: u32) -> Option<Self> {
+        let client = render_client(device, true).ok()?;
         let format = Format(unsafe { client.GetMixFormat().ok()? });
         let rate = format.stereo_rate()?;
-        if let Some(stream) = Self::short_period(device, &client, &format, rate, event) {
+        if let Some(stream) = Self::short_period(device, &client, &format, rate, event, period_ms) {
             return Some(stream);
         }
         // The probe has never been initialized. The large allocation is space
@@ -216,12 +217,12 @@ impl Render {
         })
     }
     pub fn open(device: &IMMDevice, profile: OutputProfile, event: HANDLE) -> Result<Self> {
-        if profile == OutputProfile::Bluetooth {
-            if let Some(stream) = Self::native(device, event) {
+        if let Some(period_ms) = profile.period_ms() {
+            if let Some(stream) = Self::native(device, event, period_ms) {
                 return Ok(stream);
             }
         }
-        let client = render_client(device, profile)?;
+        let client = render_client(device, profile != OutputProfile::Standard)?;
         unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -234,7 +235,7 @@ impl Render {
             client.SetEventHandle(event)?;
         }
         let period = device_period(&client, RATE)?;
-        let path = if profile == OutputProfile::Bluetooth {
+        let path = if profile != OutputProfile::Standard {
             Path::ConvertedShared
         } else {
             Path::Standard

@@ -1,7 +1,7 @@
 use crate::settings::{MAX_FRONT_MS, MAX_REAR_DB};
 use h3_audio::{limit, Fade, Stereo, RATE};
 
-/// Delay taps share one raw-stereo history on the 48 kHz capture clock.
+/// Delay taps share one stereo history at the 48 kHz playout rate, before SRC.
 pub struct Front {
     history: Vec<Stereo>,
     write: usize,
@@ -121,6 +121,27 @@ impl RearGain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paused_capture_plays_out_the_delayed_stereo_tail_through_the_output_clock() {
+        let mut storage = [[0.; 2]; 1201];
+        let mut fifo = h3_audio::ElasticBuffer::new(&mut storage).unwrap();
+        for i in 0..1200 {
+            fifo.push(if i == 1000 { [1., -0.9] } else { [0.; 2] });
+        }
+        let mut direct = Front::new(120);
+        fifo.prepare(1200, 120);
+        let at = 1000 + 120 * (RATE / 1000);
+        for i in 0..at + 32 {
+            let frame = fifo.frame_with(|pair| direct.frame(pair, 0.25));
+            if i == at {
+                assert_eq!(frame, [0.25, -0.225]);
+            } else {
+                assert_eq!(frame, [0.; 2]);
+            }
+        }
+        assert_eq!(fifo.underruns, 1);
+    }
 
     #[test]
     fn delay_keeps_channels_and_wraps_at_its_maximum_then_discards_history_on_reset() {

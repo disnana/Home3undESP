@@ -2,12 +2,20 @@
 use crate::settings::OutputProfile;
 use h3_audio::RATE;
 
-pub fn legal_period(fundamental: u32, minimum: u32, maximum: u32, rate: u32) -> Option<u32> {
+pub fn legal_period(
+    fundamental: u32,
+    minimum: u32,
+    maximum: u32,
+    rate: u32,
+    period_ms: u32,
+) -> Option<u32> {
     if fundamental == 0 || minimum == 0 || minimum > maximum || maximum > rate {
         return None;
     }
-    // Four milliseconds keeps wakeup cost bounded on a small laptop.
-    let goal = (rate * 4).div_ceil(1000).clamp(minimum, maximum);
+    let goal = rate
+        .checked_mul(period_ms)?
+        .div_ceil(1000)
+        .clamp(minimum, maximum);
     let steps = goal.div_ceil(fundamental).min(maximum / fundamental);
     let frames = steps * fundamental;
     (frames >= minimum).then_some(frames)
@@ -42,13 +50,15 @@ impl Buffering {
             OutputProfile::Standard => (render_tick * 3).max(720),
             // Loopback delivery and render wakes are independent. A delayed
             // capture callback can deliver two source periods together.
-            OutputProfile::Bluetooth => {
+            OutputProfile::Bluetooth | OutputProfile::BluetoothStable => {
                 (capture_period * 2).max(render_tick) + (render_tick / 4).clamp(24, 120) + 2
             }
         };
         let max_extra = match profile {
             OutputProfile::Standard => base.max(capacity.saturating_add(2).saturating_sub(base)),
-            OutputProfile::Bluetooth => (burst * 4).clamp(480, 2880),
+            OutputProfile::Bluetooth | OutputProfile::BluetoothStable => {
+                (burst * 4).clamp(480, 2880)
+            }
         };
         Self {
             profile,
@@ -81,7 +91,9 @@ impl Buffering {
     pub fn render_goal(&self) -> usize {
         match self.profile {
             OutputProfile::Standard => self.capacity,
-            OutputProfile::Bluetooth => (2 * self.period + self.driver_extra).min(self.capacity),
+            OutputProfile::Bluetooth | OutputProfile::BluetoothStable => {
+                (2 * self.period + self.driver_extra).min(self.capacity)
+            }
         }
     }
     pub fn host_goal(&self) -> usize {
@@ -118,9 +130,7 @@ impl Buffering {
     pub fn capture_batch(&mut self, frames: usize) {
         // Allow normal coalesced capture packets to pass the next render wake.
         // Reserve space for larger stalls without raising the startup target.
-        if self.profile == OutputProfile::Bluetooth
-            && frames > self.base
-            && frames <= self.burst * 3
+        if self.profile != OutputProfile::Standard && frames > self.base && frames <= self.burst * 3
         {
             self.extra = self.extra.max((frames + 2 - self.base).min(self.max_extra));
             self.stable = 0;
@@ -152,7 +162,7 @@ impl Buffering {
     pub fn observe(&mut self, starvation: bool, render_late: bool, frames: usize) {
         // Missed render wakes need headroom in the driver. Extra source FIFO
         // cannot protect frames that have not yet been submitted to WASAPI.
-        if self.profile == OutputProfile::Bluetooth {
+        if self.profile != OutputProfile::Standard {
             if render_late {
                 let room = self.capacity.saturating_sub(2 * self.period);
                 self.driver_extra = (self.driver_extra + self.period)
@@ -167,7 +177,7 @@ impl Buffering {
                 }
             }
         }
-        let step = if self.profile == OutputProfile::Bluetooth {
+        let step = if self.profile != OutputProfile::Standard {
             self.burst
         } else {
             self.source_frames(self.period)
@@ -175,7 +185,7 @@ impl Buffering {
         if starvation {
             self.extra = (self.extra + step).min(self.max_extra);
             self.stable = 0;
-        } else if self.profile == OutputProfile::Bluetooth && self.extra > 0 {
+        } else if self.profile != OutputProfile::Standard && self.extra > 0 {
             self.stable += frames;
             if self.stable >= RATE * 3 {
                 self.extra = self.extra.saturating_sub((step / 2).max(1));
@@ -190,11 +200,13 @@ mod tests {
     use super::*;
     #[test]
     fn period_is_supported_and_quantized() {
-        assert_eq!(legal_period(48, 48, 480, 48000), Some(192));
-        assert_eq!(legal_period(128, 64, 200, 48000), Some(128));
-        assert_eq!(legal_period(441, 441, 441, 44100), Some(441));
+        assert_eq!(legal_period(48, 48, 480, 48000, 4), Some(192));
+        assert_eq!(legal_period(48, 48, 480, 48000, 8), Some(384));
+        assert_eq!(legal_period(48, 48, 288, 48000, 8), Some(288));
+        assert_eq!(legal_period(128, 64, 200, 48000, 4), Some(128));
+        assert_eq!(legal_period(441, 441, 441, 44100, 4), Some(441));
         for (q, min, max) in [(0, 3, 5), (3, 5, 5), (48, 480, 240), (48, 0, 480)] {
-            assert!(legal_period(q, min, max, 48000).is_none());
+            assert!(legal_period(q, min, max, 48000, 4).is_none());
         }
     }
     #[test]

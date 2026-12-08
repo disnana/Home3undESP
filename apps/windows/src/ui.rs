@@ -237,6 +237,7 @@ pub struct Panel {
 
 impl Panel {
     fn init(&self) {
+        self.stop.set_enabled(false);
         self.routing.set_collection(
             ["後方のみ（前方は PC から）", "前後 2 出力（同期調整）"]
                 .map(String::from)
@@ -247,8 +248,11 @@ impl Panel {
                 .map(|db| format!("後方補正 +{db} dB"))
                 .collect(),
         );
-        self.profile
-            .set_collection(["標準", "Bluetooth 低遅延"].map(String::from).to_vec());
+        self.profile.set_collection(
+            ["標準", "Bluetooth 低遅延", "Bluetooth 安定"]
+                .map(String::from)
+                .to_vec(),
+        );
         self.algorithm.set_collection(
             ["効果オフ", "Mid / Side", "適応型 2 バンド"]
                 .map(String::from)
@@ -282,22 +286,23 @@ impl Panel {
     }
     fn refresh(&self) {
         self.stop_audio();
+        match platform::endpoints() {
+            Ok(devices) => self.replace_devices(devices),
+            Err(e) => self.status.set_text(&e.to_string()),
+        }
+    }
+    fn replace_devices(&self, devs: Vec<Endpoint>) {
         let a = self.id(&self.source);
         let b = self.id(&self.rear);
         let f = self.id(&self.front_output);
-        match platform::endpoints() {
-            Ok(devs) => {
-                let names = devs.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
-                *self.devices.borrow_mut() = devs;
-                self.source.set_collection(names.clone());
-                self.front_output.set_collection(names.clone());
-                self.select(&self.front_output, &f);
-                self.rear.set_collection(names);
-                self.select(&self.source, &a);
-                self.select(&self.rear, &b);
-            }
-            Err(e) => self.status.set_text(&e.to_string()),
-        }
+        let labels = devs.iter().map(|d| d.label(&devs)).collect::<Vec<_>>();
+        *self.devices.borrow_mut() = devs;
+        self.source.set_collection(labels.clone());
+        self.front_output.set_collection(labels.clone());
+        self.rear.set_collection(labels);
+        self.select(&self.source, &a);
+        self.select(&self.front_output, &f);
+        self.select(&self.rear, &b);
     }
     fn read(&self) -> AppResult<Preset> {
         let channel = |a: &nwg::TextInput,
@@ -324,10 +329,10 @@ impl Panel {
             front_level: self.front_volume.pos() as u32,
             rear_boost_db: self.rear_boost.selection().unwrap_or(0) as u32,
             output: self.id(&self.rear),
-            output_profile: if self.profile.selection() == Some(1) {
-                OutputProfile::Bluetooth
-            } else {
-                OutputProfile::Standard
+            output_profile: match self.profile.selection() {
+                Some(1) => OutputProfile::Bluetooth,
+                Some(2) => OutputProfile::BluetoothStable,
+                _ => OutputProfile::Standard,
             },
             mode: self.algorithm.selection().unwrap_or(0),
             level: self.volume.pos() as u32,
@@ -361,9 +366,11 @@ impl Panel {
         self.update_routing_controls();
         self.select(&self.source, &p.capture);
         self.select(&self.rear, &p.output);
-        self.profile.set_selection(Some(usize::from(
-            p.output_profile == OutputProfile::Bluetooth,
-        )));
+        self.profile.set_selection(Some(match p.output_profile {
+            OutputProfile::Standard => 0,
+            OutputProfile::Bluetooth => 1,
+            OutputProfile::BluetoothStable => 2,
+        }));
         self.algorithm.set_selection(Some(p.mode));
         set_slider(&self.volume, p.level);
         set_slider(&self.space, p.effect);
@@ -527,6 +534,8 @@ impl Panel {
         }
     }
     fn geometry_enabled(&self, b: bool) {
+        self.start.set_enabled(b);
+        self.stop.set_enabled(!b);
         self.profile.set_enabled(b);
         self.routing.set_enabled(b);
         for edit in [
@@ -632,7 +641,8 @@ impl Panel {
         };
         let front = if self.dual() {
             format!(
-                "    前方ホスト待ち推定 {:.1} ms・欠乏 {} 回",
+                "    前方 {} Hz  ホスト待ち推定 {:.1} ms・欠乏 {} 回",
+                l.front_rate.load(Relaxed),
                 l.front_host_frames.load(Relaxed) as f32 / 48.,
                 l.front_underruns.load(Relaxed)
             )
@@ -654,39 +664,54 @@ pub fn run() -> AppResult<()> {
     if env::args().any(|v| v == "--self-test") {
         h3_metrics::sample().ok_or("process statistics unavailable")?;
         platform::endpoints()?;
+        // Exercise the live Win32 controls on CI even without attached devices.
+        let [source, front, rear] =
+            ["capture-id", "output-id-A", "output-id-B"].map(|id| Endpoint {
+                id: id.into(),
+                name: "Endpoint".into(),
+                container: None,
+            });
+        panel.replace_devices(vec![source.clone(), front.clone(), rear.clone()]);
         for preset in [
             Preset::default(),
             Preset {
                 routing: Routing::FrontAndRear,
+                capture: source.id.clone(),
+                front_output: front.id.clone(),
+                output: rear.id.clone(),
                 front_delay_ms: 173,
                 front_level: 43,
                 rear_boost_db: 7,
                 level: 31,
                 effect: 77,
                 mode: 1,
-                output_profile: OutputProfile::Standard,
+                output_profile: OutputProfile::BluetoothStable,
                 ..Preset::default()
             },
         ] {
             panel.apply(&preset);
-            let actual = panel.read()?;
-            if (actual.level, actual.effect, actual.mode)
-                != (preset.level, preset.effect, preset.mode)
-                || actual.output_profile != preset.output_profile
-                || (
-                    actual.routing,
-                    actual.front_delay_ms,
-                    actual.front_level,
-                    actual.rear_boost_db,
-                ) != (
-                    preset.routing,
-                    preset.front_delay_ms,
-                    preset.front_level,
-                    preset.rear_boost_db,
-                )
+            let dual = preset.routing == Routing::FrontAndRear;
+            if panel.read()? != preset
+                || panel.front_output.enabled() != dual
+                || panel.front_delay.enabled() != dual
+                || panel.front_volume.enabled() != dual
             {
                 return Err("GUI preset readback failed".into());
             }
+            if dual {
+                panel.replace_devices(vec![rear.clone(), source.clone(), front.clone()]);
+                if panel.read()? != preset {
+                    return Err("endpoint selection changed after reordering".into());
+                }
+            }
+        }
+        panel.replace_devices(vec![source.clone(), rear.clone()]);
+        panel.replace_devices(vec![front, rear.clone(), source.clone()]);
+        if !panel.id(&panel.front_output).is_empty()
+            || panel.id(&panel.source) != source.id
+            || panel.id(&panel.rear) != rear.id
+        {
+            return Err("unexpected output selected after reconnect".into());
         }
         return Ok(());
     }

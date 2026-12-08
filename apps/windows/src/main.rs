@@ -2,6 +2,8 @@
 #[cfg(any(windows, test))]
 mod buffering;
 #[cfg(any(windows, test))]
+mod capture_timeline;
+#[cfg(any(windows, test))]
 mod feedback;
 #[cfg(any(windows, test))]
 mod levels;
