@@ -59,8 +59,9 @@ Bluetooth 用の短周期プロファイルについては、同一クロック�
 
 | 経路 | 実行・観測した内容 |
 |---|---|
-| Windows ネイティブ CI | MSVC でビルド、書式・Clippy・単体統合試験、GUI の生成、COM による再生端点列挙、プロセス統計、既定値と別プリセットを GUI へ適用し、音量・効果・方式をコントロールから読み戻す試験。生成 EXE はワークフローの artifact |
-| Wine 11.23 / PulseAudio 17 | 48 kHz の二つの null sink を作り、前方に音楽模擬信号を送って Windows の実 WASAPI コードを実行。3 秒間に Adaptive → Mid/Side → Adaptive。後方モニターで非ゼロ 126,118 サンプル、ピーク 530/32768、FIFO 欠乏・超過ともに 0 |
+| Windows ネイティブ CI | MSVC でビルド、書式・Clippy・単体統合試験、GUI の生成、COM による再生端点列挙、プロセス統計、既定値と別プリセットを GUI へ適用し、音量・効果・方式をコントロールから読み戻す試験。前後 2 出力版では同名 3 端点の選択・並べ替え・切断と再列挙・前方遅延・補正の保存値も GUI で確認。生成 EXE はワークフローの artifact |
+| Wine 11.23 / PulseAudio 17（初期版） | 48 kHz の二つの null sink を作り、前方に音楽模擬信号を送って Windows の実 WASAPI コードを実行。3 秒間に Adaptive → Mid/Side → Adaptive。後方モニターで非ゼロ 126,118 サンプル、ピーク 530/32768、FIFO 欠乏・超過ともに 0 |
+| 前後 2 出力の Wine 実験 | 3 つの再生端点を使い、前後遅延・補正・打音中の無音・連続信号の後方録音・端点ごとの異なるレートを測定。[方法と測定値](bluetooth.md) |
 | Espressif QEMU | ESP-IDF v5.4.3、Xtensa Rust 1.97.0.0、ESP32-S3 マシン。空 NVS / 不正な役割の 2 回起動し、どちらも SELFTEST PASS とミュートを確認。内部空きヒープは試験前後 306,240 B、main タスク未使用スタック 13,116 B。アプリイメージは 794,320 B |
 | ESP 用設定生成 | Master と Output それぞれのローカル JSON と一時鍵から 24,576 B の NVS を生成し、ファイルモード 0600 を確認 |
 

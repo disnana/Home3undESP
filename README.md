@@ -10,7 +10,7 @@
 4. **PC から直接 DENON を鳴らす**場合は初期値の「後方のみ」を選びます。「取り込み元」に DENON へつながる再生端点、「後方へ出力」に Soundcore のステレオ端点を指定します。アプリは Windows の既定経路・システム音量・機器音量を変更しません。
 5. 切断・既定端点変更後は「更新」で端点を確認して再開します。プリセット A～C に端点 ID と調整値を保存できます。[Windows 実験手順](docs/windows.md)
 
-Bluetooth 用プロファイルは各出力端点の対応周期を照会し、ホストが先送りする音声量を制御します。配布 ZIP の `BT-delay-probe.wav` と `bt_probe.py` で、手元の録音から実際の前後到達差も測れます。[Bluetooth の実装・測定条件](docs/bluetooth.md)
+Bluetooth 用プロファイルは各出力端点の対応周期を照会し、ホストが先送りする音声量を制御します。配布 ZIP の `BT-delay-probe.wav` と `bt_probe.py` で、手元の録音から実際の前後到達差も測れます。前方に 120 ms を設定した Windows 版の仮想 2 出力試験では、Bluetooth 安定設定で 115 ms の変化を観測しました。[Bluetooth の実装・測定条件](docs/bluetooth.md)
 
 ## Linux・VM で実行
 
