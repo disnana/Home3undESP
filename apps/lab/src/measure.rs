@@ -84,8 +84,6 @@ fn dsp(block: usize, count: usize, mode: Mode, blocks: usize) -> Value {
         process(i);
     }
     let mut ns = vec![0; blocks];
-    let cpu0 = h3_metrics::sample();
-    let wall = Instant::now();
     let alloc0 = ALLOCS.load(Relaxed);
     for (i, t) in ns.iter_mut().enumerate() {
         let start = Instant::now();
@@ -93,13 +91,29 @@ fn dsp(block: usize, count: usize, mode: Mode, blocks: usize) -> Value {
         *t = start.elapsed().as_nanos() as u64;
     }
     let allocations = ALLOCS.load(Relaxed) - alloc0;
+    // Windows can charge process time in scheduling ticks. Short per-block
+    // trials finish before a single tick, so measure CPU in a separate batch.
+    let cpu0 = h3_metrics::sample();
+    let wall = Instant::now();
+    let mut cpu_blocks = 0usize;
+    loop {
+        for i in cpu_blocks..cpu_blocks + 128 {
+            process(i);
+        }
+        cpu_blocks += 128;
+        if wall.elapsed().as_millis() >= 400 {
+            break;
+        }
+    }
     let elapsed = wall.elapsed().as_secs_f64();
     let end = h3_metrics::sample();
     let rss = end.as_ref().map(|v| v.peak_resident_bytes);
     let cpu = end
         .as_ref()
         .zip(cpu0)
-        .map(|(b, a)| b.cpu_100ns.saturating_sub(a.cpu_100ns) as f64 / 1e7);
+        .and_then(|(b, a)| b.cpu_100ns.checked_sub(a.cpu_100ns))
+        .filter(|ticks| *ticks > 0);
+    let cpu_seconds = cpu.map(|ticks| ticks as f64 / 1e7);
     let deadline = (block as u64 * 1_000_000_000) / RATE as u64;
     json!({
         "block": block,
@@ -110,8 +124,11 @@ fn dsp(block: usize, count: usize, mode: Mode, blocks: usize) -> Value {
         "allocations": allocations,
         "delay_storage_bytes": delay_bytes,
         "peak_rss_bytes": rss,
-        "process_cpu_pct_one_core": cpu.map(|v|100.*v/elapsed),
-        "cpu_pct_realtime_budget": cpu.map(|v|100.*v*RATE as f64/(block*ns.len()) as f64),
+        "cpu_trial_blocks": cpu_blocks,
+        "cpu_trial_wall_seconds": elapsed,
+        "cpu_trial_time_100ns": cpu,
+        "process_cpu_pct_one_core": cpu_seconds.map(|v|100.*v/elapsed),
+        "cpu_pct_realtime_budget": cpu_seconds.map(|v|100.*v*RATE as f64/(block*cpu_blocks) as f64),
     })
 }
 

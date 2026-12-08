@@ -21,9 +21,28 @@ struct Worker {
     stop_reason: Option<String>,
     next_route_check: Instant,
 }
+
+fn set_slider(slider: &nwg::TrackBar, percent: u32) {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::{Controls::TBM_SETPOS, WindowsAndMessaging::SendMessageW},
+    };
+    let hwnd = slider.handle.hwnd().expect("initialized trackbar");
+    // The GUI thread owns this live control. TBM_SETPOS takes a value, no pointer.
+    // Apply both sliders before publishing the new preset to the audio thread.
+    unsafe {
+        SendMessageW(
+            HWND(hwnd.cast()),
+            TBM_SETPOS,
+            WPARAM(1),
+            LPARAM(percent as isize),
+        )
+    };
+}
+
 #[derive(Default, NwgUi)]
 pub struct Panel {
-    #[nwg_control(size:(780,570),title:"Home3undESP  •  Rear monitor",flags:"WINDOW|VISIBLE")]
+    #[nwg_control(size:(780,570),center:true,title:"Home3undESP  •  Rear monitor",flags:"WINDOW|VISIBLE")]
     #[nwg_events(OnWindowClose: [Panel::close])]
     window: nwg::Window,
     #[nwg_layout(parent:window,spacing:4)]
@@ -259,8 +278,8 @@ impl Panel {
         self.select(&self.front, &p.capture);
         self.select(&self.rear, &p.output);
         self.algorithm.set_selection(Some(p.mode));
-        self.volume.set_pos(p.level as usize);
-        self.space.set_pos(p.effect as usize);
+        set_slider(&self.volume, p.level);
+        set_slider(&self.space, p.effect);
         for (c, [a, d, t, ms]) in p.channels.iter().zip([
             [
                 &self.left_az,
@@ -474,7 +493,23 @@ pub fn run() -> AppResult<()> {
     if env::args().any(|v| v == "--self-test") {
         h3_metrics::sample().ok_or("process statistics unavailable")?;
         platform::endpoints()?;
-        panel.read()?;
+        for preset in [
+            Preset::default(),
+            Preset {
+                level: 31,
+                effect: 77,
+                mode: 1,
+                ..Preset::default()
+            },
+        ] {
+            panel.apply(&preset);
+            let actual = panel.read()?;
+            if (actual.level, actual.effect, actual.mode)
+                != (preset.level, preset.effect, preset.mode)
+            {
+                return Err("GUI preset readback failed".into());
+            }
+        }
         return Ok(());
     }
     nwg::dispatch_thread_events();

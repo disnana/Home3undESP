@@ -9,6 +9,9 @@ for trial in report["dsp"]:
     t = trial["timing"]
     assert trial["allocations"] == 0, trial
     assert 0 < t["p50_ns"] <= t["p95_ns"] <= t["p99_ns"] <= t["p99_9_ns"] <= t["max_ns"]
+    if "cpu_trial_blocks" in trial:
+        assert trial["cpu_trial_blocks"] > 0 and trial["cpu_trial_wall_seconds"] >= 0.4
+        assert trial["cpu_trial_time_100ns"] and trial["cpu_pct_realtime_budget"] > 0, trial
 for series in report["quality"]:
     for sample in series:
         assert sample["peak"] <= 0.75
