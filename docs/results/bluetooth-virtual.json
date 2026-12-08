@@ -1,0 +1,271 @@
+{
+  "source_commit": "88e1f430c06579efc7a2b0ac18aaae102ab26557",
+  "rust": "1.100.1 release, x86_64-pc-windows-gnullvm",
+  "host": "Debian 13 x86-64 VM, Intel Xeon Platinum 8573C, Wine 11.23, PulseAudio 17",
+  "rate_hz": 48000,
+  "arrival_method": "8 irregular stereo bursts; one four-channel PCM16 monitor, left front and left rear; 1 ms threshold bins; same-bus zero check before each pair; Mid/Side, 12% rear gain, zero added delay",
+  "queue_method": "25 ms snapshots after 1 s warmup, post-write source FIFO plus submitted endpoint frames converted to 48 kHz; no speaker latency",
+  "path_ids": {
+    "1": "standard shared with conversion",
+    "2": "IAudioClient3 native shared period",
+    "3": "native default shared",
+    "4": "compatible shared with conversion"
+  },
+  "arrival_runs": [
+    [
+      {
+        "capture_discontinuities": 0,
+        "fifo_overruns": 0,
+        "fifo_underruns": 0,
+        "host_queue_p50_ms": 52.75,
+        "host_queue_p95_ms": 58.958333333333336,
+        "last_driver_frames": 1440,
+        "last_fifo_frames": 941,
+        "last_target_frames": 1440,
+        "late_render_wakes": 0,
+        "path": 1,
+        "period_frames": 480,
+        "process_cpu_one_core_pct": 3.731339238057993,
+        "profile": "standard",
+        "rate": 48000,
+        "samples": 510,
+        "skipped_frames": 0,
+        "virtual_monitor_arrivals": {
+          "measurement": "rear minus front arrival at two recording channels",
+          "bin_ms": 1,
+          "rate_hz": 48000,
+          "per_marker_ms": [
+            59,
+            58,
+            57,
+            55,
+            54,
+            52,
+            67,
+            66
+          ],
+          "median_ms": 57.5,
+          "min_ms": 52,
+          "max_ms": 67
+        },
+        "same_bus_check_ms": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "capture_discontinuities": 0,
+        "fifo_overruns": 0,
+        "fifo_underruns": 0,
+        "host_queue_p50_ms": 32.666666666666664,
+        "host_queue_p95_ms": 40.708333333333336,
+        "last_driver_frames": 384,
+        "last_fifo_frames": 1033,
+        "last_target_frames": 1010,
+        "late_render_wakes": 6,
+        "path": 2,
+        "period_frames": 192,
+        "process_cpu_one_core_pct": 6.491345582841126,
+        "profile": "bluetooth",
+        "rate": 48000,
+        "samples": 510,
+        "skipped_frames": 3330,
+        "virtual_monitor_arrivals": {
+          "measurement": "rear minus front arrival at two recording channels",
+          "bin_ms": 1,
+          "rate_hz": 48000,
+          "per_marker_ms": [
+            37,
+            43,
+            43,
+            44,
+            42,
+            40,
+            38,
+            37
+          ],
+          "median_ms": 41.0,
+          "min_ms": 37,
+          "max_ms": 44
+        },
+        "same_bus_check_ms": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    [
+      {
+        "capture_discontinuities": 1,
+        "fifo_overruns": 0,
+        "fifo_underruns": 0,
+        "host_queue_p50_ms": 35.875,
+        "host_queue_p95_ms": 53.375,
+        "last_driver_frames": 288,
+        "last_fifo_frames": 1469,
+        "last_target_frames": 1010,
+        "late_render_wakes": 0,
+        "path": 2,
+        "period_frames": 192,
+        "process_cpu_one_core_pct": 7.60546503647655,
+        "profile": "bluetooth",
+        "rate": 48000,
+        "samples": 510,
+        "skipped_frames": 5286,
+        "virtual_monitor_arrivals": {
+          "measurement": "rear minus front arrival at two recording channels",
+          "bin_ms": 1,
+          "rate_hz": 48000,
+          "per_marker_ms": [
+            39,
+            48,
+            62,
+            72,
+            80,
+            58,
+            57,
+            56
+          ],
+          "median_ms": 57.5,
+          "min_ms": 39,
+          "max_ms": 80
+        },
+        "same_bus_check_ms": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "capture_discontinuities": 0,
+        "fifo_overruns": 0,
+        "fifo_underruns": 0,
+        "host_queue_p50_ms": 124.5,
+        "host_queue_p95_ms": 135.41666666666666,
+        "last_driver_frames": 1440,
+        "last_fifo_frames": 4419,
+        "last_target_frames": 1440,
+        "late_render_wakes": 0,
+        "path": 1,
+        "period_frames": 480,
+        "process_cpu_one_core_pct": 4.076993143889333,
+        "profile": "standard",
+        "rate": 48000,
+        "samples": 510,
+        "skipped_frames": 0,
+        "virtual_monitor_arrivals": {
+          "measurement": "rear minus front arrival at two recording channels",
+          "bin_ms": 1,
+          "rate_hz": 48000,
+          "per_marker_ms": [
+            136,
+            134,
+            131,
+            129,
+            126,
+            142,
+            140,
+            145
+          ],
+          "median_ms": 135.0,
+          "min_ms": 126,
+          "max_ms": 145
+        },
+        "same_bus_check_ms": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ]
+  ],
+  "music_44100": [
+    {
+      "capture_discontinuities": 0,
+      "fifo_overruns": 0,
+      "fifo_underruns": 0,
+      "host_queue_p50_ms": 42.0625,
+      "host_queue_p95_ms": 51.666666666666664,
+      "last_driver_frames": 1440,
+      "last_fifo_frames": 590,
+      "last_target_frames": 1440,
+      "late_render_wakes": 0,
+      "path": 1,
+      "period_frames": 480,
+      "process_cpu_one_core_pct": 3.2874695872804316,
+      "profile": "standard",
+      "rate": 48000,
+      "samples": 160,
+      "skipped_frames": 0,
+      "peak_pcm16": 506,
+      "nonzero_samples": 495453,
+      "sink": "h3_44fixed"
+    },
+    {
+      "capture_discontinuities": 0,
+      "fifo_overruns": 0,
+      "fifo_underruns": 1,
+      "host_queue_p50_ms": 33.5625,
+      "host_queue_p95_ms": 46.375,
+      "last_driver_frames": 354,
+      "last_fifo_frames": 933,
+      "last_target_frames": 1490,
+      "late_render_wakes": 1,
+      "path": 2,
+      "period_frames": 177,
+      "process_cpu_one_core_pct": 6.926584438873931,
+      "profile": "bluetooth",
+      "rate": 44100,
+      "samples": 160,
+      "skipped_frames": 1736,
+      "peak_pcm16": 515,
+      "nonzero_samples": 487857,
+      "sink": "h3_44fixed"
+    }
+  ],
+  "four_channel_compatibility": [
+    {
+      "capture_discontinuities": 0,
+      "fifo_overruns": 0,
+      "fifo_underruns": 0,
+      "host_queue_p50_ms": 22.9375,
+      "host_queue_p95_ms": 43.916666666666664,
+      "last_driver_frames": 720,
+      "last_fifo_frames": 405,
+      "last_target_frames": 1442,
+      "late_render_wakes": 0,
+      "path": 4,
+      "period_frames": 480,
+      "process_cpu_one_core_pct": 4.242170799013448,
+      "profile": "bluetooth",
+      "rate": 48000,
+      "samples": 160,
+      "skipped_frames": 0,
+      "peak_pcm16": 509,
+      "nonzero_samples": 492808,
+      "sink": "h3_quad"
+    }
+  ]
+}
