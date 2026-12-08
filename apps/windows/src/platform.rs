@@ -305,7 +305,10 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             // still-backlogged client is polled again without waiting an event.
             const BATCH: usize = 2;
             for _ in 0..if poll_capture && !stopping { BATCH } else { 0 } {
-                if rec.GetNextPacketSize()? == 0 {
+                // Shared capture padding indicates whether a packet can be read.
+                // It also reports device invalidation when the capture queue is
+                // empty, including on drivers that return S_OK/0 for packet size.
+                if capture.GetCurrentPadding()? == 0 {
                     break;
                 }
                 let mut data = ptr::null_mut();
@@ -390,7 +393,7 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                     return Err(reason.into());
                 }
             }
-            capture_pending = packets == BATCH && rec.GetNextPacketSize()? > 0;
+            capture_pending = packets == BATCH && capture.GetCurrentPadding()? > 0;
             rear.buffering.capture_batch(got);
             // Match the software portion of the two playout paths in source
             // frames, allowing each endpoint its own driver padding and clock.
