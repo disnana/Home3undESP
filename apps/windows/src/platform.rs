@@ -357,7 +357,7 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                 }
             }
             out.ReleaseBuffer(available, 0)?;
-            let late = bt && render_ready && padding == 0 && interval > late_after;
+            let late = render_ready && padding == 0 && interval > late_after;
             if late {
                 l.late.fetch_add(1, Relaxed);
             }

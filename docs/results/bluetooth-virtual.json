@@ -22,7 +22,7 @@
         "last_driver_frames": 1440,
         "last_fifo_frames": 941,
         "last_target_frames": 1440,
-        "late_render_wakes": 0,
+        "late_render_wakes": null,
         "path": 1,
         "period_frames": 480,
         "process_cpu_one_core_pct": 3.731339238057993,
@@ -162,7 +162,7 @@
         "last_driver_frames": 1440,
         "last_fifo_frames": 4419,
         "last_target_frames": 1440,
-        "late_render_wakes": 0,
+        "late_render_wakes": null,
         "path": 1,
         "period_frames": 480,
         "process_cpu_one_core_pct": 4.076993143889333,
@@ -211,7 +211,7 @@
       "last_driver_frames": 1440,
       "last_fifo_frames": 590,
       "last_target_frames": 1440,
-      "late_render_wakes": 0,
+      "late_render_wakes": null,
       "path": 1,
       "period_frames": 480,
       "process_cpu_one_core_pct": 3.2874695872804316,
@@ -267,5 +267,6 @@
       "nonzero_samples": 492808,
       "sink": "h3_quad"
     }
-  ]
+  ],
+  "counter_note": "The measurement build counted late render wakes only for Bluetooth. Standard rows use null for this field."
 }
