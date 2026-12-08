@@ -20,6 +20,7 @@ jobs:
       - run: cargo fmt --manifest-path firmware/rust/Cargo.toml -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: python scripts/bt_probe.py self-test
       - run: cargo build --locked --workspace --release
       - if: runner.os == 'Linux'
         run: |
@@ -40,10 +41,16 @@ jobs:
       - if: runner.os == 'Windows'
         run: python scripts/check_report.py results.json
       - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path bt-package
+          Copy-Item target/release/home3und.exe,scripts/bt_probe.py bt-package/
+          python scripts/bt_probe.py generate bt-package/BT-delay-probe.wav
+      - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: home3und-windows-x64
-          path: target/release/home3und.exe
+          path: bt-package/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

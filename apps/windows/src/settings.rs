@@ -1,6 +1,14 @@
 use h3_audio::{compile_layout, Bus, Route, Speaker, DEFAULT_GAIN};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputProfile {
+    #[default]
+    Standard,
+    Bluetooth,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Channel {
@@ -14,6 +22,9 @@ pub struct Channel {
 pub struct Preset {
     pub capture: String,
     pub output: String,
+    // Legacy files retain the buffering used when they were saved.
+    #[serde(default)]
+    pub output_profile: OutputProfile,
     pub mode: usize,
     pub level: u32,
     pub effect: u32,
@@ -24,6 +35,7 @@ impl Default for Preset {
         Self {
             capture: String::new(),
             output: String::new(),
+            output_profile: OutputProfile::Bluetooth,
             mode: 2,
             level: (DEFAULT_GAIN * 100.) as u32,
             effect: 65,

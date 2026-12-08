@@ -1,16 +1,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(any(windows, test))]
+mod buffering;
+#[cfg(any(windows, test))]
 mod feedback;
 #[cfg(windows)]
 mod notifications;
 #[cfg(windows)]
 mod platform;
 #[cfg(any(windows, test))]
+mod render_rate;
+#[cfg(any(windows, test))]
 mod settings;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod wasapi;
 
 #[cfg(windows)]
 fn main() {

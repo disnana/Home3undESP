@@ -35,6 +35,14 @@ fn preset_roundtrip_rejects_bad_distance_gain_and_delay() {
     assert!(p.routes().is_err());
 }
 #[test]
+fn old_presets_keep_standard_buffering_and_new_ones_select_bluetooth() {
+    let p: Preset = serde_json::from_str("{}").unwrap();
+    assert_eq!(p.output_profile, OutputProfile::Standard);
+    let saved = serde_json::to_string(&Preset::default()).unwrap();
+    let p: Preset = serde_json::from_str(&saved).unwrap();
+    assert_eq!(p.output_profile, OutputProfile::Bluetooth);
+}
+#[test]
 fn delayed_mirrored_signal_trips_feedback_guard_but_silence_does_not() {
     let mut g = Feedback::default();
     let mut ring = [0.; 48 * 70];
@@ -85,31 +93,73 @@ fn stream_between_named_virtual_endpoints() {
             .id
             .clone()
     };
+    let probe = std::env::var_os("H3_TEST_PROBE").is_some();
     let p = Preset {
+        mode: if probe { 1 } else { 2 },
         capture: device("H3_TEST_FRONT"),
         output: device("H3_TEST_REAR"),
+        output_profile: match std::env::var("H3_TEST_PROFILE").as_deref() {
+            Ok("standard") => OutputProfile::Standard,
+            Ok("bluetooth") | Err(_) => OutputProfile::Bluetooth,
+            _ => panic!("unknown virtual test profile"),
+        },
         ..Preset::default()
     };
+    let profile = p.output_profile;
     let live = Arc::new(Live::new(&p));
     let audio = live.clone();
     let expected = platform::defaults().unwrap();
     let worker =
         thread::spawn(move || platform::play(&p, &audio, &expected).map_err(|e| e.to_string()));
-    thread::sleep(Duration::from_secs(1));
-    live.mode.store(1, Relaxed);
-    thread::sleep(Duration::from_secs(1));
-    live.mode.store(2, Relaxed);
-    thread::sleep(Duration::from_secs(1));
+    let mut queue = Vec::new();
+    // Endpoints may be cold. Start comparing steady-state samples only after
+    // both WASAPI clients are running and the first captured packet arrived.
+    for _ in 0..250 {
+        if live.frames.load(Relaxed) > 0 || worker.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let cpu = h3_metrics::sample().unwrap();
+    let start = std::time::Instant::now();
+    if probe {
+        println!("H3_PROBE_READY");
+        std::io::Write::flush(&mut std::io::stdout()).unwrap();
+    }
+    for i in 0..if probe { 550 } else { 200 } {
+        thread::sleep(Duration::from_millis(25));
+        if !probe && i == 65 {
+            live.mode.store(1, Relaxed);
+        }
+        if !probe && i == 130 {
+            live.mode.store(2, Relaxed);
+        }
+        if i >= 40 && live.frames.load(Relaxed) > 0 {
+            queue.push(live.host_frames.load(Relaxed));
+        }
+        if worker.is_finished() {
+            break;
+        }
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let used = h3_metrics::sample().unwrap().cpu_100ns - cpu.cpu_100ns;
     live.stop.store(true, Relaxed);
     worker.join().unwrap().unwrap();
+    assert!(queue.len() >= 100);
+    queue.sort_unstable();
+    let ms = |p: usize| queue[(p * queue.len()).div_ceil(100) - 1] as f64 / 48.;
     println!(
-        "frames={} queue={} underruns={} capacity_overruns={}",
-        live.frames.load(Relaxed),
-        live.queued.load(Relaxed),
-        live.underruns.load(Relaxed),
-        live.overruns.load(Relaxed)
+        "H3_VIRTUAL {}",
+        serde_json::json!({
+            "profile": profile, "rate":live.rate.load(Relaxed), "period_frames":live.period.load(Relaxed),
+            "path":live.path.load(Relaxed), "host_queue_p50_ms":ms(50), "host_queue_p95_ms":ms(95),
+            "fifo_underruns": live.underruns.load(Relaxed), "fifo_overruns": live.overruns.load(Relaxed),
+        "late_render_wakes":live.late.load(Relaxed), "skipped_frames":live.skipped.load(Relaxed),
+        "last_fifo_frames":live.queued.load(Relaxed), "last_target_frames":live.target.load(Relaxed),
+        "last_driver_frames":live.padding.load(Relaxed), "capture_discontinuities":live.gaps.load(Relaxed),
+            "process_cpu_one_core_pct": used as f64 / 100000. / elapsed, "samples":queue.len()
+        })
     );
-    assert!(live.frames.load(Relaxed) > 0);
 }
 
 #[test]

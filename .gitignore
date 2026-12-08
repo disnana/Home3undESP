@@ -7,3 +7,5 @@
 *.nvs
 *.key
 /.artifacts/
+
+/scripts/__pycache__/

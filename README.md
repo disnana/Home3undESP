@@ -6,10 +6,12 @@
 
 1. GitHub Actions の **Research builds** で対象コミットの成功した実行を開き、**Artifacts → home3und-windows-x64** をダウンロードして展開します。[ビルド一覧](https://github.com/disnana/Home3undESP/actions/workflows/research.yml)
 2. 普段のプレーヤーを DENON DHT-S218 から再生し、Soundcore 3 を Bluetooth 接続します。GUI の「前方の再生音を取得」に DENON へつながる再生端点、「後方へ出力」に Soundcore のステレオ端点を選びます。
-3. 後方音量を小さくして「開始」を押します。「効果オフ」「Mid / Side」「適応型 2 バンド」を再生中に切り替えられます。効果オフでも DENON の通常再生は続きます。
+3. 「後方の遅延設定」で **Bluetooth 低遅延** を選び、後方音量を小さくして「開始」を押します。停止すれば「標準」と比較できます。「効果オフ」「Mid / Side」「適応型 2 バンド」は再生中に切り替えられます。
 4. 出力先を変更したとき、デバイスが外れたとき、既定の再生端点が変わったときは停止します。「更新」で端点を確認して再開します。プリセット A～C に端点 ID と調整値を保存できます。
 
 前方端点は WASAPI 共有モードのループバック専用です。アプリで音量を乗算する対象は後方の音声サンプルです。Windows の既定経路、システム音量、機器音量の変更 API は使いません。ミラー経路の確認、表示値の読み方、実機での比較手順をまとめました。[Windows 実験手順](docs/windows.md)
+
+Bluetooth 用プロファイルは後方端点の対応周期を照会し、ホストが先送りする音声量を制御します。配布 ZIP の `BT-delay-probe.wav` と `bt_probe.py` で、手元の録音から実際の前後到達差も測れます。[Bluetooth の実装・測定条件](docs/bluetooth.md)
 
 ## Linux・VM で実行
 

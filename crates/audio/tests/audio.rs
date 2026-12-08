@@ -135,3 +135,34 @@ fn off_fades_to_silence() {
     }
     assert_eq!(e.frame([1., -1.], Mode::Off, 1.).ambient, [0.; 2]);
 }
+
+#[test]
+fn shortening_a_wrapped_fifo_crossfades_from_the_old_read_position() {
+    let mut storage = [[0.; 2]; 512];
+    let mut q = ElasticBuffer::new(&mut storage).unwrap();
+    for _ in 0..500 {
+        q.push([-0.4; 2]);
+    }
+    q.prepare(500, 96);
+    for _ in 0..490 {
+        q.frame();
+    }
+    // The two read windows cross the physical end of the ring.
+    for _ in 0..120 {
+        q.push([-0.4; 2]);
+    }
+    for _ in 0..230 {
+        q.push([0.4; 2]);
+    }
+    let dropped = q.shorten_to(128);
+    assert_eq!(dropped, 232);
+    assert_eq!(q.fill(), 128);
+    let mut prev = -0.4;
+    for _ in 0..100 {
+        let y = q.frame()[0];
+        assert!((y - prev).abs() < 0.012);
+        prev = y;
+    }
+    assert!((prev - 0.4).abs() < 1e-4);
+    assert_eq!(q.underruns, 0);
+}

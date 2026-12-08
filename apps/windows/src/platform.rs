@@ -1,5 +1,10 @@
-use crate::feedback::Feedback;
-use crate::settings::{check_route, Endpoint, Preset};
+use crate::{
+    buffering::Buffering,
+    feedback::Feedback,
+    render_rate::To44100,
+    settings::{check_route, Endpoint, OutputProfile, Preset},
+    wasapi,
+};
 use h3_audio::{ElasticBuffer, Extractor, Fade, Mode, Output, RATE};
 use std::{
     ptr, slice,
@@ -11,7 +16,7 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName},
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        Media::{Audio::*, Multimedia::WAVE_FORMAT_IEEE_FLOAT},
+        Media::Audio::*,
         System::{
             Com::{StructuredStorage::PropVariantToStringAlloc, *},
             Threading::*,
@@ -108,6 +113,13 @@ pub struct Live {
     pub underruns: AtomicU64,
     pub overruns: AtomicU64,
     pub gaps: AtomicU64,
+    pub rate: AtomicU32,
+    pub period: AtomicU32,
+    pub path: AtomicU32,
+    pub stream_latency_us: AtomicU32,
+    pub host_frames: AtomicU32,
+    pub skipped: AtomicU64,
+    pub late: AtomicU64,
 }
 impl Live {
     pub fn new(p: &Preset) -> Self {
@@ -125,6 +137,13 @@ impl Live {
             underruns: 0.into(),
             overruns: 0.into(),
             gaps: 0.into(),
+            rate: (RATE as u32).into(),
+            period: 0.into(),
+            path: 0.into(),
+            stream_latency_us: u32::MAX.into(),
+            host_frames: 0.into(),
+            skipped: 0.into(),
+            late: 0.into(),
         }
     }
 }
@@ -152,59 +171,59 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
     let mut feedback = Feedback::default();
     let mut stop_fade = Fade::default();
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
-    let format = WAVEFORMATEX {
-        wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
-        nChannels: 2,
-        nSamplesPerSec: RATE as u32,
-        nAvgBytesPerSec: (RATE * 8) as u32,
-        nBlockAlign: 8,
-        wBitsPerSample: 32,
-        cbSize: 0,
-    };
-    let common = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    let bt = p.output_profile == OutputProfile::Bluetooth;
+    let capture_event = Event(unsafe { CreateEventW(None, false, false, None)? });
     unsafe {
-        let capture: IAudioClient = front.Activate(CLSCTX_ALL, None)?;
-        let render: IAudioClient = back.Activate(CLSCTX_ALL, None)?;
-        capture.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            common | AUDCLNT_STREAMFLAGS_LOOPBACK,
-            300_000,
-            0,
-            &format,
-            None,
-        )?;
-        render.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            common | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            300_000,
-            0,
-            &format,
-            None,
-        )?;
-        render.SetEventHandle(event.0)?;
+        let (capture, capture_driven) = wasapi::capture(&front, bt.then_some(capture_event.0))?;
+        let stream = wasapi::Render::open(&back, p.output_profile, event.0)?;
+        let render = &stream.client;
         let rec: IAudioCaptureClient = capture.GetService()?;
         let out: IAudioRenderClient = render.GetService()?;
         let cap_max = capture.GetBufferSize()? as usize;
-        let capacity = render.GetBufferSize()?;
-        if cap_max == 0 || cap_max > RATE || capacity == 0 || capacity as usize > RATE {
+        let capacity = render.GetBufferSize()? as usize;
+        if cap_max == 0 || cap_max > RATE || capacity == 0 || capacity > stream.rate {
             return Err("端点のバッファ長が範囲外です".into());
         }
-        let mut period = 0;
-        render.GetDevicePeriod(Some(&mut period), None)?;
-        let period_frames = (period.max(0) as usize * RATE / 10_000_000).clamp(64, RATE / 4);
-        let mut target = (period_frames * 3).max(720);
-        let max_target = (target * 2).max(capacity as usize + 2);
-        let mut storage = vec![[0.; 2]; (max_target * 2).max(cap_max * 2)];
+        let capture_period = wasapi::device_period(&capture, RATE)?;
+        let mut buffering = Buffering::new(
+            p.output_profile,
+            stream.rate,
+            stream.period,
+            capacity,
+            capture_period,
+        );
+        let mut converter = (stream.rate == 44100).then(To44100::new);
+        let mut storage = vec![[0.; 2]; buffering.buffer_size(cap_max)];
         let mut fifo = ElasticBuffer::new(&mut storage).map_err(|_| "invalid FIFO size")?;
-        out.GetBuffer(capacity)?;
-        out.ReleaseBuffer(capacity, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+        let prime = buffering.render_goal() as u32;
+        out.GetBuffer(prime)?;
+        out.ReleaseBuffer(prime, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+        l.rate.store(stream.rate as u32, Relaxed);
+        l.period.store(stream.period as u32, Relaxed);
+        l.path.store(stream.path as u32, Relaxed);
+        if let Ok(latency) = render.GetStreamLatency() {
+            if let Ok(us) = u32::try_from(latency / 10) {
+                l.stream_latency_us.store(us, Relaxed);
+            }
+        }
+        let _task = bt.then(wasapi::AudioTask::register).flatten();
+        let events = [event.0, capture_event.0];
+        let active_events = &events[..if capture_driven { 2 } else { 1 }];
+        let mut last_render = Instant::now();
+        let mut next_capture_poll = last_render;
+        let capture_tick = Duration::from_secs_f64(capture_period as f64 / RATE as f64);
+        let late_after = Duration::from_secs_f64(1.75 * stream.period as f64 / stream.rate as f64);
         capture.Start()?;
         render.Start()?;
         loop {
-            match WaitForSingleObject(event.0, 250) {
-                WAIT_OBJECT_0 => (),
+            let render_ready = match WaitForMultipleObjects(active_events, false, 250) {
+                WAIT_OBJECT_0 => true,
+                v if capture_driven && v.0 == WAIT_OBJECT_0.0 + 1 => false,
                 WAIT_TIMEOUT => return Err("後方端点からの通知が途切れました".into()),
                 _ => return Err("端点イベントに失敗しました".into()),
+            };
+            if !render_ready && last_render.elapsed() > Duration::from_millis(250) {
+                return Err("後方端点からの通知が途切れました".into());
             }
             if watch.changed() {
                 return Err("端点または既定経路が変わりました。再選択して開始してください".into());
@@ -218,7 +237,13 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
             let level = l.level.load(Relaxed) as f32 / 100.;
             let amount = l.effect.load(Relaxed) as f32 / 100.;
             // A backlogged capture device cannot starve the render deadline.
-            for _ in 0..8 {
+            let mut got = 0u32;
+            let now = Instant::now();
+            let poll_capture = !capture_driven || !render_ready || now >= next_capture_poll;
+            if poll_capture {
+                next_capture_poll = now + capture_tick;
+            }
+            for _ in 0..if poll_capture { 8 } else { 0 } {
                 if rec.GetNextPacketSize()? == 0 {
                     break;
                 }
@@ -242,6 +267,9 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                 };
                 if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
                     fifo.flush();
+                    if let Some(c) = &mut converter {
+                        c.reset();
+                    }
                     engine = Extractor::new();
                     for s in &mut speakers {
                         s.reset();
@@ -271,22 +299,38 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                 }
                 l.dsp_ns.store(start.elapsed().as_nanos() as u64, Relaxed);
                 l.frames.store(count, Relaxed);
+                got += count;
                 rec.ReleaseBuffer(count)?;
                 if let Some(reason) = fault {
                     return Err(reason.into());
                 }
             }
-            let padding = render.GetCurrentPadding()?;
-            l.padding.store(padding, Relaxed);
-            let available = capacity
+            buffering.capture_batch(got as usize);
+            if !render_ready && got == 0 && !stopping {
+                continue;
+            }
+            let now = Instant::now();
+            let interval = now - last_render;
+            if render_ready {
+                last_render = now;
+            }
+            let padding = render.GetCurrentPadding()? as usize;
+            let free = capacity
                 .checked_sub(padding)
                 .ok_or("端点のパディングが不正です")?;
+            let available = buffering
+                .write_frames(padding, fifo.fill(), render_ready, stopping)
+                .min(free) as u32;
             if available == 0 {
                 continue;
             }
-            l.queued.store(fifo.fill() as u32, Relaxed);
             let previous_underruns = fifo.underruns;
-            fifo.prepare(target, available as usize);
+            let source_frames = buffering.source_frames(available as usize);
+            if let Some(keep) = buffering.trim_target(fifo.fill(), source_frames) {
+                let skipped = fifo.shorten_to(keep);
+                l.skipped.fetch_add(skipped as u64, Relaxed);
+            }
+            fifo.prepare(buffering.target(), source_frames);
             let data = out.GetBuffer(available)?;
             if data.is_null() || !data.cast::<f32>().is_aligned() {
                 out.ReleaseBuffer(available, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
@@ -297,23 +341,43 @@ pub fn play(p: &Preset, l: &Live, expected: &[String; 3]) -> Result<()> {
                 available as usize,
             );
             let mut gain = 1.;
-            for v in dst {
+            let mut next = || {
                 gain = stop_fade.next(if stopping { 0. } else { 1. });
                 let frame = fifo.frame().map(|x| h3_audio::limit(x * gain));
-                v.write(frame);
                 feedback.sent(frame);
+                frame
+            };
+            if let Some(c) = &mut converter {
+                for v in dst {
+                    v.write(c.frame(&mut next).map(h3_audio::limit));
+                }
+            } else {
+                for v in dst {
+                    v.write(next());
+                }
             }
             out.ReleaseBuffer(available, 0)?;
-            if fifo.underruns != previous_underruns {
-                target = (target + period_frames).min(max_target);
+            let late = bt && render_ready && padding == 0 && interval > late_after;
+            if late {
+                l.late.fetch_add(1, Relaxed);
             }
-            l.target.store(target as u32, Relaxed);
+            buffering.observe(fifo.underruns != previous_underruns, late, source_frames);
+            let submitted = padding + available as usize;
+            l.padding.store(submitted as u32, Relaxed);
+            l.queued.store(fifo.fill() as u32, Relaxed);
+            l.host_frames.store(
+                (fifo.fill() + buffering.source_frames(submitted)) as u32,
+                Relaxed,
+            );
+            l.target.store(buffering.target() as u32, Relaxed);
             l.ppm.store(fifo.servo.ppm as i32, Relaxed);
             l.underruns.store(fifo.underruns, Relaxed);
             l.overruns.store(fifo.overruns, Relaxed);
             if stopping && gain == 0. {
                 // Let the final faded frames leave the shared-mode stream.
-                std::thread::sleep(Duration::from_secs_f64(capacity as f64 / RATE as f64));
+                std::thread::sleep(Duration::from_secs_f64(
+                    submitted as f64 / stream.rate as f64,
+                ));
                 render.Stop()?;
                 capture.Stop()?;
                 return Ok(());

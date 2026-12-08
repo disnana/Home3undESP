@@ -83,6 +83,30 @@ impl<'a> ElasticBuffer<'a> {
     pub fn fill(&self) -> usize {
         self.len
     }
+    /// Drop stale queued frames after a stall. Blend the two read positions
+    /// in-place so the output stays continuous across the skipped interval.
+    pub fn shorten_to(&mut self, keep: usize) -> usize {
+        let keep = keep.max(3);
+        let skip = self.len.saturating_sub(keep);
+        if skip == 0 {
+            return 0;
+        }
+        let size = self.storage.len();
+        let next = (self.read + skip) % size;
+        let blend = skip.min(keep).min(96);
+        for i in 0..blend {
+            let old = self.storage[(self.read + i) % size];
+            let new = &mut self.storage[(next + i) % size];
+            let mix = i as f32 / blend as f32;
+            for (to, from) in new.iter_mut().zip(old) {
+                *to = from + mix * (*to - from);
+            }
+        }
+        self.len -= skip;
+        self.read = next;
+        self.servo = ClockServo::default();
+        skip
+    }
     pub fn flush(&mut self) {
         self.len = 0;
         self.read = 0;
