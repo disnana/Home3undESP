@@ -9,6 +9,17 @@ pub enum OutputProfile {
     Bluetooth,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Routing {
+    #[default]
+    RearOnly,
+    FrontAndRear,
+}
+
+pub const MAX_FRONT_MS: u32 = 500;
+pub const MAX_REAR_DB: u32 = 12;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Channel {
@@ -22,6 +33,11 @@ pub struct Channel {
 pub struct Preset {
     pub capture: String,
     pub output: String,
+    pub routing: Routing,
+    pub front_output: String,
+    pub front_delay_ms: u32,
+    pub front_level: u32,
+    pub rear_boost_db: u32,
     // Legacy files retain the buffering used when they were saved.
     #[serde(default)]
     pub output_profile: OutputProfile,
@@ -35,6 +51,11 @@ impl Default for Preset {
         Self {
             capture: String::new(),
             output: String::new(),
+            routing: Routing::RearOnly,
+            front_output: String::new(),
+            front_delay_ms: 0,
+            front_level: 25,
+            rear_boost_db: 0,
             output_profile: OutputProfile::Bluetooth,
             mode: 2,
             level: (DEFAULT_GAIN * 100.) as u32,
@@ -50,8 +71,14 @@ impl Default for Preset {
 }
 impl Preset {
     pub fn routes(&self) -> Result<[Route; 2], String> {
-        if self.mode > 2 || self.level > 100 || self.effect > 100 {
-            return Err("音量・効果の範囲が不正です".into());
+        if self.mode > 2
+            || self.level > 100
+            || self.effect > 100
+            || self.front_level > 100
+            || self.front_delay_ms > MAX_FRONT_MS
+            || self.rear_boost_db > MAX_REAR_DB
+        {
+            return Err("音量・効果・前方遅延の範囲が不正です".into());
         }
         let mut speakers = Speaker::rear_pair();
         for (c, s) in self.channels.iter().zip(&mut speakers) {
@@ -78,14 +105,31 @@ pub struct Endpoint {
     pub name: String,
     pub container: Option<String>,
 }
-pub fn check_route(a: &Endpoint, b: &Endpoint, defaults: &[String]) -> Result<(), String> {
+fn distinct(a: &Endpoint, b: &Endpoint) -> Result<(), String> {
     if a.id.is_empty() || b.id.is_empty() || a.id.eq_ignore_ascii_case(&b.id) {
         return Err("異なる再生端点を選んでください".into());
     }
-    if a.container.is_some() && a.container == b.container {
+    if a.container
+        .as_ref()
+        .zip(b.container.as_ref())
+        .is_some_and(|(x, y)| x.eq_ignore_ascii_case(y))
+    {
         return Err("両端点が同じデバイスに属しています".into());
     }
-    if defaults.iter().any(|id| id.eq_ignore_ascii_case(&b.id)) {
+    Ok(())
+}
+
+pub fn check_route(
+    source: &Endpoint,
+    rear: &Endpoint,
+    front: Option<&Endpoint>,
+    defaults: &[String],
+) -> Result<(), String> {
+    distinct(source, rear)?;
+    if let Some(front) = front {
+        distinct(source, front)?;
+        distinct(front, rear)?;
+    } else if defaults.iter().any(|id| id.eq_ignore_ascii_case(&rear.id)) {
         return Err("後方出力が Windows の既定再生端点です".into());
     }
     Ok(())

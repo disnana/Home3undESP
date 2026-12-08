@@ -166,3 +166,27 @@ fn shortening_a_wrapped_fifo_crossfades_from_the_old_read_position() {
     assert!((prev - 0.4).abs() < 1e-4);
     assert_eq!(q.underruns, 0);
 }
+
+#[test]
+fn silence_recovery_preserves_even_an_isolated_quiet_sample_in_either_lane() {
+    let mut storage = [[0.; 2]; 64];
+    let mut q = ElasticBuffer::new(&mut storage).unwrap();
+    for _ in 0..56 {
+        q.push([0.; 2]);
+    }
+    q.prepare(48, 8);
+    for _ in 0..48 {
+        q.frame();
+    }
+    for _ in 0..24 {
+        q.push([0.; 2]);
+    }
+    q.push([0., 1e-9]);
+    for _ in 0..15 {
+        q.push([0.; 2]);
+    }
+    assert_eq!(q.shorten_silence_to(8), 0);
+    assert_eq!(q.shorten_silence_to(24), 24);
+    assert_eq!(q.fill(), 24);
+    assert_eq!(q.shorten_silence_to(16), 0); // Landing frame contains the marker.
+}

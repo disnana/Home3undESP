@@ -9,7 +9,7 @@ use windows::{
 
 #[implement(IMMNotificationClient)]
 struct Callback {
-    devices: [Vec<u16>; 2],
+    devices: Vec<Vec<u16>>,
     defaults: [Vec<u16>; 3],
     changed: Arc<AtomicBool>,
 }
@@ -70,12 +70,12 @@ pub struct Watch {
 impl Watch {
     pub fn register(
         e: &IMMDeviceEnumerator,
-        devices: [&str; 2],
+        devices: &[&str],
         defaults: &[String; 3],
     ) -> Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let callback: IMMNotificationClient = Callback {
-            devices: devices.map(|s| s.encode_utf16().collect()),
+            devices: devices.iter().map(|s| s.encode_utf16().collect()).collect(),
             defaults: std::array::from_fn(|i| defaults[i].encode_utf16().collect()),
             changed: changed.clone(),
         }
@@ -111,7 +111,10 @@ mod tests {
     fn unrelated_removal_is_ignored_and_default_change_latches_stop() {
         let changed = Arc::new(AtomicBool::new(false));
         let cb: IMMNotificationClient = Callback {
-            devices: ["front", "rear"].map(|s| s.encode_utf16().collect()),
+            devices: ["source", "front", "rear"]
+                .iter()
+                .map(|s| s.encode_utf16().collect())
+                .collect(),
             defaults: ["front", "front", "front"].map(|s| s.encode_utf16().collect()),
             changed: changed.clone(),
         }
@@ -123,6 +126,9 @@ mod tests {
             assert!(!changed.load(Ordering::Acquire));
             cb.OnDefaultDeviceChanged(eRender, eConsole, &HSTRING::from("rear"))
                 .unwrap();
+            assert!(changed.load(Ordering::Acquire));
+            changed.store(false, Ordering::Release);
+            cb.OnDeviceRemoved(&HSTRING::from("source")).unwrap();
             assert!(changed.load(Ordering::Acquire));
             changed.store(false, Ordering::Release);
             cb.OnDeviceStateChanged(&HSTRING::from("rear"), DEVICE_STATE_UNPLUGGED)

@@ -7,6 +7,7 @@ use h3_audio::Stereo;
 struct Signature {
     wave: u64,
     energy: u64,
+    level: f32,
 }
 #[derive(Default)]
 struct Fingerprint {
@@ -46,6 +47,7 @@ impl Fingerprint {
             changes.count_ones() <= 2
         });
         if self.windows >= 64 && self.level > 0.00015 && !periodic {
+            self.bits.level = self.level;
             Some(self.bits)
         } else {
             None
@@ -57,9 +59,10 @@ const HISTORY: usize = 768;
 const CHANNELS: usize = 3;
 type Entry = [Option<Signature>; CHANNELS];
 pub struct Feedback {
+    attenuated_only: bool,
     input: [Fingerprint; CHANNELS],
     output: [Fingerprint; CHANNELS],
-    history: [Entry; HISTORY],
+    history: Box<[Entry]>,
     write: usize,
     matches: u8,
     previous_lag: usize,
@@ -68,9 +71,10 @@ pub struct Feedback {
 impl Default for Feedback {
     fn default() -> Self {
         Self {
+            attenuated_only: false,
             input: Default::default(),
             output: Default::default(),
-            history: [[None; CHANNELS]; HISTORY],
+            history: vec![[None; CHANNELS]; HISTORY].into_boxed_slice(),
             write: 0,
             matches: 0,
             previous_lag: 0,
@@ -83,6 +87,14 @@ fn observe(track: &mut [Fingerprint; CHANNELS], [l, r]: Stereo) -> Entry {
     std::array::from_fn(|i| track[i].push(channels[i]))
 }
 impl Feedback {
+    /// A direct output is the program itself. A same-level repeated phrase in
+    /// the source is ambiguous, so require attenuation against its dry level.
+    pub fn direct() -> Self {
+        Self {
+            attenuated_only: true,
+            ..Self::default()
+        }
+    }
     pub fn sent(&mut self, frame: Stereo) {
         let entry = observe(&mut self.output, frame);
         if self.output[0].count == 0 {
@@ -105,6 +117,9 @@ impl Feedback {
                     let Some(p) = reference else {
                         continue;
                     };
+                    if self.attenuated_only && query.level > 0.68 * p.level {
+                        continue;
+                    }
                     let d = (query.wave ^ p.wave).count_ones();
                     let wave = d.min(64 - d);
                     if wave > 5 {

@@ -3,10 +3,14 @@
 mod buffering;
 #[cfg(any(windows, test))]
 mod feedback;
+#[cfg(any(windows, test))]
+mod levels;
 #[cfg(windows)]
 mod notifications;
 #[cfg(windows)]
 mod platform;
+#[cfg(windows)]
+mod render_output;
 #[cfg(any(windows, test))]
 mod render_rate;
 #[cfg(any(windows, test))]

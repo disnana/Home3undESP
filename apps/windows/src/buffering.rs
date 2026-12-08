@@ -72,29 +72,44 @@ impl Buffering {
         self.base + self.extra
     }
     pub fn buffer_size(&self, capture_capacity: usize) -> usize {
-        ((self.base + self.max_extra + self.burst) * 2).max(capture_capacity * 2)
+        ((self.base + self.max_extra + self.burst) * 2)
+            .max(capture_capacity * 2)
+            .max(RATE / 4)
     }
     /// Submit enough for the next callback plus a bounded scheduler margin.
     /// A large endpoint allocation need not contain equally much queued audio.
     pub fn render_goal(&self) -> usize {
         match self.profile {
             OutputProfile::Standard => self.capacity,
-            OutputProfile::Bluetooth => {
-                let guard = self.period.div_ceil(2) + self.driver_extra;
-                (self.period + guard).min(self.capacity)
-            }
+            OutputProfile::Bluetooth => (2 * self.period + self.driver_extra).min(self.capacity),
         }
     }
-    pub fn trim_target(&mut self, fill: usize, frames: usize) -> Option<usize> {
-        let target = self.target();
-        if self.profile == OutputProfile::Standard || fill <= target + 2 * self.burst {
+    pub fn host_goal(&self) -> usize {
+        self.target() + self.source_frames(self.render_goal())
+    }
+    pub fn fifo_goal(&self, shared_host: Option<usize>) -> usize {
+        shared_host
+            .unwrap_or(0)
+            .saturating_sub(self.source_frames(self.render_goal()))
+            .max(self.target())
+    }
+    pub fn trim_target(
+        &mut self,
+        fill: usize,
+        frames: usize,
+        target: usize,
+        shared: bool,
+    ) -> Option<usize> {
+        let slack = if shared { self.burst } else { 2 * self.burst };
+        if (!shared && self.profile == OutputProfile::Standard) || fill <= target + slack {
             self.excess_frames = 0;
             return None;
         }
         self.excess_frames += frames;
         // Normal coalesced capture packets make short peaks. Only sustained
-        // excess or a backlog of six extra periods warrants skipping content.
-        if self.excess_frames < RATE / 8 && fill <= target + 6 * self.burst {
+        // excess warrants inspecting the queue for reclaimable digital silence.
+        let window = if shared { RATE / 16 } else { RATE / 8 };
+        if self.excess_frames < window && fill <= target + 6 * self.burst {
             return None;
         }
         self.excess_frames = 0;
@@ -102,7 +117,7 @@ impl Buffering {
     }
     pub fn capture_batch(&mut self, frames: usize) {
         // Allow normal coalesced capture packets to pass the next render wake.
-        // A much larger backlog is handled separately by the short crossfade.
+        // Reserve space for larger stalls without raising the startup target.
         if self.profile == OutputProfile::Bluetooth
             && frames > self.base
             && frames <= self.burst * 3
@@ -139,9 +154,7 @@ impl Buffering {
         // cannot protect frames that have not yet been submitted to WASAPI.
         if self.profile == OutputProfile::Bluetooth {
             if render_late {
-                let room = self
-                    .capacity
-                    .saturating_sub(self.period + self.period.div_ceil(2));
+                let room = self.capacity.saturating_sub(2 * self.period);
                 self.driver_extra = (self.driver_extra + self.period)
                     .min(room)
                     .min(3 * self.period);
@@ -185,6 +198,24 @@ mod tests {
         }
     }
     #[test]
+    fn independent_rates_share_one_host_budget_and_can_reclaim_only_excess_silence() {
+        let mut direct = Buffering::new(OutputProfile::Standard, RATE, 480, 1440, 480);
+        let rear = Buffering::new(OutputProfile::Bluetooth, 44100, 147, 1323, 480);
+        let goal = direct.host_goal().max(rear.host_goal());
+        for b in [&direct, &rear] {
+            assert_eq!(
+                b.fifo_goal(Some(goal)) + b.source_frames(b.render_goal()),
+                goal
+            );
+        }
+        let target = direct.fifo_goal(Some(goal));
+        assert_eq!(direct.trim_target(target, 480, target, true), None);
+        assert_eq!(
+            direct.trim_target(target + 480 * 7, 480, target, true),
+            Some(target + 240)
+        );
+    }
+    #[test]
     fn bluetooth_adds_margin_after_gaps_then_returns_to_its_budget() {
         let mut b = Buffering::new(OutputProfile::Bluetooth, 44100, 147, 1323, 480);
         let t = b.target();
@@ -195,7 +226,7 @@ mod tests {
         assert_eq!(b.write_frames(147, 0, false, false), 0);
         assert_eq!(b.write_frames(147, 480, false, false), g - 147);
         assert_eq!(b.source_frames(147), 160);
-        assert_eq!(g, 221);
+        assert_eq!(g, 294);
         b.observe(false, true, 160);
         assert!(b.render_goal() > g);
         assert_eq!(b.target(), t);
@@ -209,11 +240,15 @@ mod tests {
             b.observe(false, false, 160);
         }
         assert_eq!((b.target(), b.render_goal()), (t, g));
-        assert_eq!(b.trim_target(t + 3 * 480, 160), None);
-        assert_eq!(b.trim_target(t + 7 * 480, 160), Some(t + 240));
+        assert_eq!(b.trim_target(t + 3 * 480, 160, t, false), None);
+        assert_eq!(b.trim_target(t + 7 * 480, 160, t, false), Some(t + 240));
         let mut s = Buffering::new(OutputProfile::Standard, RATE, 480, 1440, 480);
         assert_eq!(
-            (s.target(), s.render_goal(), s.trim_target(8000, 480)),
+            (
+                s.target(),
+                s.render_goal(),
+                s.trim_target(8000, 480, 1440, false)
+            ),
             (1440, 1440, None)
         );
     }

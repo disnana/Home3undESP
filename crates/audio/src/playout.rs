@@ -83,6 +83,27 @@ impl<'a> ElasticBuffer<'a> {
     pub fn fill(&self) -> usize {
         self.len
     }
+    /// Reclaim silence only if every sample through the landing frame is zero.
+    /// Includes both channels and works when the candidate spans the ring end.
+    pub fn shorten_silence_to(&mut self, keep: usize) -> usize {
+        let skip = self.len.saturating_sub(keep.max(3));
+        if skip == 0 {
+            return 0;
+        }
+        let (head, tail) = self.storage.split_at(self.read);
+        if tail
+            .iter()
+            .chain(head)
+            .take(skip + 1)
+            .any(|v| *v != [0.; 2])
+        {
+            return 0;
+        }
+        self.read = (self.read + skip) % self.storage.len();
+        self.len -= skip;
+        self.servo = ClockServo::default();
+        skip
+    }
     /// Drop stale queued frames after a stall. Blend the two read positions
     /// in-place so the output stays continuous across the skipped interval.
     pub fn shorten_to(&mut self, keep: usize) -> usize {

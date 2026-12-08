@@ -1,6 +1,6 @@
 use crate::{
     platform::{self, Live, Result as AppResult},
-    settings::{check_route, Channel, Endpoint, OutputProfile, Preset},
+    settings::{check_route, Channel, Endpoint, OutputProfile, Preset, Routing},
 };
 use native_windows_derive::NwgUi;
 use native_windows_gui::{self as nwg, NativeUi};
@@ -16,7 +16,7 @@ use std::{
 struct Worker {
     live: Arc<Live>,
     thread: thread::JoinHandle<std::result::Result<(), String>>,
-    devices: [String; 2],
+    devices: Vec<String>,
     defaults: [String; 3],
     stop_reason: Option<String>,
     next_route_check: Instant,
@@ -42,152 +42,190 @@ fn set_slider(slider: &nwg::TrackBar, percent: u32) {
 
 #[derive(Default, NwgUi)]
 pub struct Panel {
-    #[nwg_control(size:(780,570),center:true,title:"Home3undESP  •  Rear monitor",flags:"WINDOW|VISIBLE")]
+    #[nwg_control(size:(804,664),center:true,title:"Home3undESP",flags:"WINDOW|VISIBLE")]
     #[nwg_events(OnWindowClose: [Panel::close])]
     window: nwg::Window,
     #[nwg_layout(parent:window,spacing:4)]
     grid: nwg::GridLayout,
-    #[nwg_control(text: "前方の再生音を取得")]
-    #[nwg_layout_item(layout: grid, row: 0, col: 0, col_span: 2)]
-    front_label: nwg::Label,
-    #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 0, col: 2, col_span: 5)]
+    #[nwg_control(text: "再生モード")]
+    #[nwg_layout_item(layout:grid,row:0,col:0,col_span:2)]
+    routing_label: nwg::Label,
+    #[nwg_control(parent:window)]
+    #[nwg_layout_item(layout:grid,row:0,col:2,col_span:3)]
     #[nwg_events(OnComboxBoxSelection: [Panel::routing_changed])]
-    front: nwg::ComboBox<String>,
+    routing: nwg::ComboBox<String>,
+    #[nwg_control(text: "前方へ出力")]
+    #[nwg_layout_item(layout:grid,row:2,col:0,col_span:2)]
+    front_label: nwg::Label,
+    #[nwg_control(parent:window)]
+    #[nwg_layout_item(layout:grid,row:2,col:2,col_span:6)]
+    #[nwg_events(OnComboxBoxSelection: [Panel::routing_changed])]
+    front_output: nwg::ComboBox<String>,
+    #[nwg_control(text: "前方の追加遅延")]
+    #[nwg_layout_item(layout:grid,row:5,col:0,col_span:2)]
+    front_delay_label: nwg::Label,
+    #[nwg_control(range:Some(0..500))]
+    #[nwg_layout_item(layout:grid,row:5,col:2,col_span:5)]
+    #[nwg_events(OnHorizontalScroll: [Panel::live])]
+    front_delay: nwg::TrackBar,
+    #[nwg_control(text:"")]
+    #[nwg_layout_item(layout:grid,row:5,col:7)]
+    front_delay_value: nwg::Label,
+    #[nwg_control(text:"前方音量")]
+    #[nwg_layout_item(layout:grid,row:6,col:0,col_span:2)]
+    front_volume_label: nwg::Label,
+    #[nwg_control(range:Some(0..100))]
+    #[nwg_layout_item(layout:grid,row:6,col:2,col_span:5)]
+    #[nwg_events(OnHorizontalScroll: [Panel::live])]
+    front_volume: nwg::TrackBar,
+    #[nwg_control(text:"")]
+    #[nwg_layout_item(layout:grid,row:6,col:7)]
+    front_volume_value: nwg::Label,
+    #[nwg_control(parent:window)]
+    #[nwg_layout_item(layout:grid,row:7,col:6,col_span:2)]
+    #[nwg_events(OnComboxBoxSelection: [Panel::live])]
+    rear_boost: nwg::ComboBox<String>,
+    #[nwg_control(text: "取り込み元")]
+    #[nwg_layout_item(layout: grid, row: 1, col: 0, col_span: 2)]
+    source_label: nwg::Label,
+    #[nwg_control(parent: window)]
+    #[nwg_layout_item(layout: grid, row: 1, col: 2, col_span: 5)]
+    #[nwg_events(OnComboxBoxSelection: [Panel::routing_changed])]
+    source: nwg::ComboBox<String>,
     #[nwg_control(text: "更新")]
-    #[nwg_layout_item(layout: grid, row: 0, col: 7, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 1, col: 7, col_span: 1)]
     #[nwg_events(OnButtonClick: [Panel::refresh])]
     refresh: nwg::Button,
     #[nwg_control(text: "後方へ出力")]
-    #[nwg_layout_item(layout: grid, row: 1, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 3, col: 0, col_span: 2)]
     rear_label: nwg::Label,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 1, col: 2, col_span: 6)]
+    #[nwg_layout_item(layout: grid, row: 3, col: 2, col_span: 6)]
     #[nwg_events(OnComboxBoxSelection: [Panel::routing_changed])]
     rear: nwg::ComboBox<String>,
-    #[nwg_control(text: "後方の遅延設定")]
-    #[nwg_layout_item(layout:grid, row:2, col:0, col_span:2)]
+    #[nwg_control(text: "出力設定")]
+    #[nwg_layout_item(layout:grid, row: 0, col:5, col_span:1)]
     profile_label: nwg::Label,
     #[nwg_control(parent:window)]
-    #[nwg_layout_item(layout:grid, row:2, col:2, col_span:6)]
+    #[nwg_layout_item(layout:grid, row: 0, col:6, col_span:2)]
     profile: nwg::ComboBox<String>,
     #[nwg_control(text: "空間処理")]
-    #[nwg_layout_item(layout: grid, row: 3, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 4, col: 0, col_span: 2)]
     mode_label: nwg::Label,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 3, col: 2, col_span: 3)]
+    #[nwg_layout_item(layout: grid, row: 4, col: 2, col_span: 3)]
     #[nwg_events(OnComboxBoxSelection: [Panel::live])]
     algorithm: nwg::ComboBox<String>,
     #[nwg_control(text: "開始")]
-    #[nwg_layout_item(layout: grid, row: 3, col: 5, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 4, col: 5, col_span: 2)]
     #[nwg_events(OnButtonClick: [Panel::start_audio])]
     start: nwg::Button,
     #[nwg_control(text: "停止")]
-    #[nwg_layout_item(layout: grid, row: 3, col: 7, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 4, col: 7, col_span: 1)]
     #[nwg_events(OnButtonClick: [Panel::stop_audio])]
     stop: nwg::Button,
     #[nwg_control(text: "後方音量")]
-    #[nwg_layout_item(layout: grid, row: 4, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 7, col: 0, col_span: 2)]
     volume_label: nwg::Label,
     #[nwg_control(range: Some(0..100))]
-    #[nwg_layout_item(layout: grid, row: 4, col: 2, col_span: 5)]
+    #[nwg_layout_item(layout: grid, row: 7, col: 2, col_span: 3)]
     #[nwg_events(OnHorizontalScroll: [Panel::live])]
     volume: nwg::TrackBar,
     #[nwg_control(text: "")]
-    #[nwg_layout_item(layout: grid, row: 4, col: 7, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 7, col: 5, col_span: 1)]
     volume_value: nwg::Label,
     #[nwg_control(text: "空間効果")]
-    #[nwg_layout_item(layout: grid, row: 5, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 8, col: 0, col_span: 2)]
     space_label: nwg::Label,
     #[nwg_control(range: Some(0..100))]
-    #[nwg_layout_item(layout: grid, row: 5, col: 2, col_span: 5)]
+    #[nwg_layout_item(layout: grid, row: 8, col: 2, col_span: 5)]
     #[nwg_events(OnHorizontalScroll: [Panel::live])]
     space: nwg::TrackBar,
     #[nwg_control(text: "")]
-    #[nwg_layout_item(layout: grid, row: 5, col: 7, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 8, col: 7, col_span: 1)]
     space_value: nwg::Label,
     #[nwg_control(text: "後方チャンネル")]
-    #[nwg_layout_item(layout: grid, row: 6, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 9, col: 0, col_span: 2)]
     channel_label: nwg::Label,
     #[nwg_control(text: "方位角 (°)")]
-    #[nwg_layout_item(layout: grid, row: 6, col: 2, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 9, col: 2, col_span: 2)]
     az_label: nwg::Label,
     #[nwg_control(text: "距離 (m)")]
-    #[nwg_layout_item(layout: grid, row: 6, col: 4, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 9, col: 4, col_span: 1)]
     dist_label: nwg::Label,
     #[nwg_control(text: "音量倍率")]
-    #[nwg_layout_item(layout: grid, row: 6, col: 5, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 9, col: 5, col_span: 1)]
     trim_label: nwg::Label,
     #[nwg_control(text: "追加遅延 (ms)")]
-    #[nwg_layout_item(layout: grid, row: 6, col: 6, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 9, col: 6, col_span: 2)]
     delay_label: nwg::Label,
     #[nwg_control(text: "左")]
-    #[nwg_layout_item(layout: grid, row: 7, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 0, col_span: 2)]
     left_label: nwg::Label,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 7, col: 2, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 2, col_span: 2)]
     left_az: nwg::TextInput,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 7, col: 4, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 4, col_span: 1)]
     left_distance: nwg::TextInput,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 7, col: 5, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 5, col_span: 1)]
     left_trim: nwg::TextInput,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 7, col: 6, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 10, col: 6, col_span: 2)]
     left_delay: nwg::TextInput,
     #[nwg_control(text: "右")]
-    #[nwg_layout_item(layout: grid, row: 8, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 0, col_span: 2)]
     right_label: nwg::Label,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 8, col: 2, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 2, col_span: 2)]
     right_az: nwg::TextInput,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 8, col: 4, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 4, col_span: 1)]
     right_distance: nwg::TextInput,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 8, col: 5, col_span: 1)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 5, col_span: 1)]
     right_trim: nwg::TextInput,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 8, col: 6, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 11, col: 6, col_span: 2)]
     right_delay: nwg::TextInput,
     #[nwg_control(text: "プリセット")]
-    #[nwg_layout_item(layout: grid, row: 9, col: 0, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 12, col: 0, col_span: 2)]
     presets: nwg::Label,
     #[nwg_control(parent: window)]
-    #[nwg_layout_item(layout: grid, row: 9, col: 2, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 12, col: 2, col_span: 2)]
     slot: nwg::ComboBox<String>,
     #[nwg_control(text: "読込")]
-    #[nwg_layout_item(layout: grid, row: 9, col: 4, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 12, col: 4, col_span: 2)]
     #[nwg_events(OnButtonClick: [Panel::load_preset])]
     load: nwg::Button,
     #[nwg_control(text: "保存")]
-    #[nwg_layout_item(layout: grid, row: 9, col: 6, col_span: 2)]
+    #[nwg_layout_item(layout: grid, row: 12, col: 6, col_span: 2)]
     #[nwg_events(OnButtonClick: [Panel::save_preset])]
     save: nwg::Button,
     #[nwg_control(text: "停止中")]
-    #[nwg_layout_item(layout: grid, row: 10, col: 0, col_span: 8)]
+    #[nwg_layout_item(layout: grid, row: 13, col: 0, col_span: 8)]
     status: nwg::Label,
     #[nwg_control(text: "")]
-    #[nwg_layout_item(layout: grid, row: 11, col: 0, col_span: 8)]
+    #[nwg_layout_item(layout: grid, row: 14, col: 0, col_span: 8)]
     meter: nwg::Label,
     #[nwg_control(text:"FIFO / 目標")]
-    #[nwg_layout_item(layout:grid,row:16,col:0,col_span:2)]
+    #[nwg_layout_item(layout:grid,row: 17,col:5,col_span:1)]
     fill_label: nwg::Label,
     #[nwg_control(parent:window,range:0..100)]
-    #[nwg_layout_item(layout:grid,row:16,col:2,col_span:6)]
+    #[nwg_layout_item(layout:grid,row: 17,col:6,col_span:2)]
     fill: nwg::ProgressBar,
     #[nwg_control(text: "")]
-    #[nwg_layout_item(layout: grid, row: 12, col: 0, col_span: 8)]
+    #[nwg_layout_item(layout: grid, row: 15, col: 0, col_span: 8)]
     timing: nwg::Label,
     #[nwg_control(text: "")]
-    #[nwg_layout_item(layout:grid, row:13, col:0, col_span:8)]
+    #[nwg_layout_item(layout:grid, row: 16, col:0, col_span:8)]
     driver: nwg::Label,
     #[nwg_control(text: "")]
-    #[nwg_layout_item(layout: grid, row: 14, col: 0, col_span: 8)]
+    #[nwg_layout_item(layout: grid, row: 17, col: 0, col_span: 5)]
     system: nwg::Label,
     #[nwg_control(text: "Bluetooth の発音時刻は未観測です。ミラー・仮想ミキサーの転送を解除してから開始してください。")]
-    #[nwg_layout_item(layout: grid, row: 15, col: 0, col_span: 8)]
+    #[nwg_layout_item(layout: grid, row: 18, col: 0, col_span: 8)]
     notice: nwg::Label,
     #[nwg_control(parent:window,interval:Duration::from_millis(250),active:true)]
     #[nwg_events(OnTimerTick: [Panel::tick])]
@@ -199,6 +237,16 @@ pub struct Panel {
 
 impl Panel {
     fn init(&self) {
+        self.routing.set_collection(
+            ["後方のみ（前方は PC から）", "前後 2 出力（同期調整）"]
+                .map(String::from)
+                .to_vec(),
+        );
+        self.rear_boost.set_collection(
+            (0..=crate::settings::MAX_REAR_DB)
+                .map(|db| format!("後方補正 +{db} dB"))
+                .collect(),
+        );
         self.profile
             .set_collection(["標準", "Bluetooth 低遅延"].map(String::from).to_vec());
         self.algorithm.set_collection(
@@ -234,15 +282,18 @@ impl Panel {
     }
     fn refresh(&self) {
         self.stop_audio();
-        let a = self.id(&self.front);
+        let a = self.id(&self.source);
         let b = self.id(&self.rear);
+        let f = self.id(&self.front_output);
         match platform::endpoints() {
             Ok(devs) => {
                 let names = devs.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
                 *self.devices.borrow_mut() = devs;
-                self.front.set_collection(names.clone());
+                self.source.set_collection(names.clone());
+                self.front_output.set_collection(names.clone());
+                self.select(&self.front_output, &f);
                 self.rear.set_collection(names);
-                self.select(&self.front, &a);
+                self.select(&self.source, &a);
                 self.select(&self.rear, &b);
             }
             Err(e) => self.status.set_text(&e.to_string()),
@@ -262,7 +313,16 @@ impl Panel {
             })
         };
         let p = Preset {
-            capture: self.id(&self.front),
+            capture: self.id(&self.source),
+            routing: if self.dual() {
+                Routing::FrontAndRear
+            } else {
+                Routing::RearOnly
+            },
+            front_output: self.id(&self.front_output),
+            front_delay_ms: self.front_delay.pos() as u32,
+            front_level: self.front_volume.pos() as u32,
+            rear_boost_db: self.rear_boost.selection().unwrap_or(0) as u32,
             output: self.id(&self.rear),
             output_profile: if self.profile.selection() == Some(1) {
                 OutputProfile::Bluetooth
@@ -291,7 +351,15 @@ impl Panel {
         Ok(p)
     }
     fn apply(&self, p: &Preset) {
-        self.select(&self.front, &p.capture);
+        self.routing
+            .set_selection(Some(usize::from(p.routing == Routing::FrontAndRear)));
+        self.select(&self.front_output, &p.front_output);
+        set_slider(&self.front_delay, p.front_delay_ms);
+        set_slider(&self.front_volume, p.front_level);
+        self.rear_boost
+            .set_selection(Some(p.rear_boost_db as usize));
+        self.update_routing_controls();
+        self.select(&self.source, &p.capture);
         self.select(&self.rear, &p.output);
         self.profile.set_selection(Some(usize::from(
             p.output_profile == OutputProfile::Bluetooth,
@@ -350,12 +418,16 @@ impl Panel {
             Ok(p) => {
                 self.apply(&p);
                 self.status
-                    .set_text("読込完了。前方と後方の端点を確認してください");
+                    .set_text("読込完了。取り込み元と出力先を確認してください");
             }
             Err(e) => self.status.set_text(&e.to_string()),
         }
     }
     fn live(&self) {
+        self.front_delay_value
+            .set_text(&format!("{} ms", self.front_delay.pos()));
+        self.front_volume_value
+            .set_text(&format!("{} %", self.front_volume.pos()));
         self.volume_value
             .set_text(&format!("{} %", self.volume.pos()));
         self.space_value
@@ -364,12 +436,36 @@ impl Panel {
             w.live
                 .mode
                 .store(self.algorithm.selection().unwrap_or(0) as u32, Relaxed);
+            w.live
+                .front_delay_ms
+                .store(self.front_delay.pos() as u32, Relaxed);
+            w.live
+                .front_level
+                .store(self.front_volume.pos() as u32, Relaxed);
+            w.live
+                .rear_boost_db
+                .store(self.rear_boost.selection().unwrap_or(0) as u32, Relaxed);
             w.live.level.store(self.volume.pos() as u32, Relaxed);
             w.live.effect.store(self.space.pos() as u32, Relaxed);
         }
     }
+    fn dual(&self) -> bool {
+        self.routing.selection() == Some(1)
+    }
+    fn update_routing_controls(&self) {
+        let on = self.dual();
+        self.front_output.set_enabled(on);
+        self.front_delay.set_enabled(on);
+        self.front_volume.set_enabled(on);
+        self.notice.set_text(if on {
+            "別の端点へ PC 音声を送り、前後へのミラーを解除してください。後方が遅ければ前方の追加遅延を上げます。"
+        } else {
+            "前方は PC の通常再生です。ミラー転送を解除してください。Bluetooth スピーカーの発音時刻は未観測です。"
+        });
+    }
     fn routing_changed(&self) {
         self.stop_audio();
+        self.update_routing_controls();
     }
     fn start_audio(&self) {
         if self.worker.borrow().is_some() {
@@ -382,13 +478,26 @@ impl Panel {
             let a = devices
                 .iter()
                 .find(|d| d.id == p.capture)
-                .ok_or("前方端点を選択してください")?;
+                .ok_or("取り込み元を選択してください")?;
             let b = devices
                 .iter()
                 .find(|d| d.id == p.output)
                 .ok_or("後方端点を選択してください")?;
-            check_route(a, b, &defaults)?;
-            let ids = [a.id.clone(), b.id.clone()];
+            let front = if p.routing == Routing::FrontAndRear {
+                Some(
+                    devices
+                        .iter()
+                        .find(|d| d.id == p.front_output)
+                        .ok_or("前方出力を選択してください")?,
+                )
+            } else {
+                None
+            };
+            check_route(a, b, front, &defaults)?;
+            let mut ids = vec![a.id.clone(), b.id.clone()];
+            if let Some(f) = front {
+                ids.push(f.id.clone());
+            }
             let live = Arc::new(Live::new(&p));
             let l = Arc::clone(&live);
             let expected = defaults.clone();
@@ -408,13 +517,18 @@ impl Panel {
             Ok(w) => {
                 *self.worker.borrow_mut() = Some(w);
                 self.geometry_enabled(false);
-                self.status.set_text("後方モニター動作中");
+                self.status.set_text(if self.dual() {
+                    "前後 2 出力で再生中"
+                } else {
+                    "後方モニター動作中"
+                });
             }
             Err(e) => self.status.set_text(&e.to_string()),
         }
     }
     fn geometry_enabled(&self, b: bool) {
         self.profile.set_enabled(b);
+        self.routing.set_enabled(b);
         for edit in [
             &self.left_az,
             &self.left_distance,
@@ -498,11 +612,11 @@ impl Panel {
             l.gaps.load(Relaxed),
         ));
         self.timing.set_text(&format!(
-            "音声処理 {:.1} µs / {} frames    ホスト待ち推定 {:.1} ms    遅い起床 {} 回    滞留短縮 {} frames",
+            "DSP {:.1} µs / {} frames    後方ホスト待ち推定 {:.1} ms    遅い起床 {} 回    無音短縮 / 溢れ破棄 {} / {} frames",
             l.dsp_ns.load(Relaxed) as f64 / 1000.,
             l.frames.load(Relaxed),
             l.host_frames.load(Relaxed) as f32 / 48.,
-            l.late.load(Relaxed), l.skipped.load(Relaxed)
+            l.late.load(Relaxed), l.skipped.load(Relaxed), l.overflow_dropped.load(Relaxed)
         ));
         let path = match l.path.load(Relaxed) {
             1 => "標準共有",
@@ -516,8 +630,17 @@ impl Panel {
             u32::MAX => "未報告".to_owned(),
             us => format!("{:.1} ms", us as f32 / 1000.),
         };
+        let front = if self.dual() {
+            format!(
+                "    前方ホスト待ち推定 {:.1} ms・欠乏 {} 回",
+                l.front_host_frames.load(Relaxed) as f32 / 48.,
+                l.front_underruns.load(Relaxed)
+            )
+        } else {
+            String::new()
+        };
         self.driver.set_text(&format!(
-            "{path}    {rate} Hz    周期 {:.2} ms    WASAPI 報告遅延 {reported}",
+            "後方 {path}  {rate} Hz  周期 {:.2} ms  WASAPI 報告 {reported}{front}",
             1000. * l.period.load(Relaxed) as f32 / rate as f32
         ));
     }
@@ -534,6 +657,10 @@ pub fn run() -> AppResult<()> {
         for preset in [
             Preset::default(),
             Preset {
+                routing: Routing::FrontAndRear,
+                front_delay_ms: 173,
+                front_level: 43,
+                rear_boost_db: 7,
                 level: 31,
                 effect: 77,
                 mode: 1,
@@ -546,6 +673,17 @@ pub fn run() -> AppResult<()> {
             if (actual.level, actual.effect, actual.mode)
                 != (preset.level, preset.effect, preset.mode)
                 || actual.output_profile != preset.output_profile
+                || (
+                    actual.routing,
+                    actual.front_delay_ms,
+                    actual.front_level,
+                    actual.rear_boost_db,
+                ) != (
+                    preset.routing,
+                    preset.front_delay_ms,
+                    preset.front_level,
+                    preset.rear_boost_db,
+                )
             {
                 return Err("GUI preset readback failed".into());
             }
