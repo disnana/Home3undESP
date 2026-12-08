@@ -586,5 +586,208 @@
         "sink": "h3_rear"
       }
     ]
+  },
+  "capture_loss_fix_verification": {
+    "implementation_commit": "f1fd4e0607addc36ed99b234edc8575967324708",
+    "shared_capture_change": "Check IAudioClient::GetCurrentPadding before reading an available packet; distinguish valid zero from AUDCLNT_E_DEVICE_INVALIDATED even after the packet queue empties.",
+    "dual_trial": {
+      "applied_front_delay_ms": 120,
+      "applied_rear_boost_db": 6,
+      "capture_discontinuities": 0,
+      "dual_output": true,
+      "fifo_overruns": 0,
+      "fifo_underruns": 0,
+      "front_capacity_dropped_frames": 0,
+      "front_fifo_underruns": 0,
+      "front_period_frames": 384,
+      "front_rate": 48000,
+      "front_silent_shortened_frames": 0,
+      "host_queue_p50_ms": 42.666666666666664,
+      "host_queue_p95_ms": 51.104166666666664,
+      "last_driver_frames": 768,
+      "last_fifo_frames": 296,
+      "last_target_frames": 1058,
+      "late_render_wakes": 1,
+      "path": 2,
+      "period_frames": 384,
+      "process_cpu_one_core_pct": 8.748805708646525,
+      "profile": "bluetooth_stable",
+      "rate": 48000,
+      "rear_capacity_dropped_frames": 0,
+      "resident_bytes_at_end": 22605824,
+      "samples": 510,
+      "skipped_frames": 0,
+      "virtual_monitor_arrivals": {
+        "measurement": "rear minus front stereo onset",
+        "bin_ms": 1,
+        "rate_hz": 48000,
+        "per_marker_ms": [
+          -3,
+          4,
+          5,
+          5,
+          -115,
+          -115,
+          -115,
+          -115
+        ]
+      },
+      "early_rear_minus_front_ms": 4,
+      "late_rear_minus_front_ms": -115,
+      "observed_front_delay_step_ms": 119,
+      "rear_minus_front_marker_energy_db": [
+        -12.94,
+        -12.8,
+        -12.52,
+        -12.86,
+        -6.61,
+        -6.82,
+        -6.93,
+        -6.9
+      ],
+      "observed_rear_gain_step_db": 5.9,
+      "longest_stereo_zero_in_marker": {
+        "front": {
+          "per_marker_frames": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "max_frames": 0
+        },
+        "rear": {
+          "per_marker_frames": [
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "max_frames": 1
+        }
+      },
+      "same_bus_check_ms": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "continuous_rear_8ms": [
+      {
+        "applied_front_delay_ms": 0,
+        "applied_rear_boost_db": 0,
+        "capture_discontinuities": 0,
+        "dual_output": false,
+        "fifo_overruns": 0,
+        "fifo_underruns": 1,
+        "front_capacity_dropped_frames": 0,
+        "front_fifo_underruns": 0,
+        "front_period_frames": 0,
+        "front_rate": 0,
+        "front_silent_shortened_frames": 0,
+        "host_queue_p50_ms": 80.875,
+        "host_queue_p95_ms": 91.625,
+        "last_driver_frames": 768,
+        "last_fifo_frames": 1955,
+        "last_target_frames": 1298,
+        "late_render_wakes": 0,
+        "path": 2,
+        "period_frames": 384,
+        "process_cpu_one_core_pct": 7.856524532237381,
+        "profile": "bluetooth_stable",
+        "rate": 48000,
+        "rear_capacity_dropped_frames": 0,
+        "resident_bytes_at_end": 20262912,
+        "samples": 160,
+        "skipped_frames": 0,
+        "peak_pcm16": 536,
+        "nonzero_samples": 488327,
+        "music_observation_ms": 4426,
+        "music_silent_2ms_bins": 59,
+        "sink": "h3_rear"
+      },
+      {
+        "applied_front_delay_ms": 0,
+        "applied_rear_boost_db": 0,
+        "capture_discontinuities": 0,
+        "dual_output": false,
+        "fifo_overruns": 0,
+        "fifo_underruns": 1,
+        "front_capacity_dropped_frames": 0,
+        "front_fifo_underruns": 0,
+        "front_period_frames": 0,
+        "front_rate": 0,
+        "front_silent_shortened_frames": 0,
+        "host_queue_p50_ms": 44.875,
+        "host_queue_p95_ms": 65.625,
+        "last_driver_frames": 960,
+        "last_fifo_frames": 630,
+        "last_target_frames": 1298,
+        "late_render_wakes": 1,
+        "path": 2,
+        "period_frames": 384,
+        "process_cpu_one_core_pct": 4.471190544683931,
+        "profile": "bluetooth_stable",
+        "rate": 48000,
+        "rear_capacity_dropped_frames": 0,
+        "resident_bytes_at_end": 20238336,
+        "samples": 160,
+        "skipped_frames": 0,
+        "peak_pcm16": 538,
+        "nonzero_samples": 488303,
+        "music_observation_ms": 4354,
+        "music_silent_2ms_bins": 25,
+        "sink": "h3_rear"
+      }
+    ],
+    "device_loss": [
+      {
+        "captured_block_frames": 480,
+        "error": "0x88890004",
+        "front_period_frames": 384,
+        "rear_period_frames": 384,
+        "role": "source",
+        "profile": "stable",
+        "player_stopped_seconds": 4.0,
+        "reenumerated": true,
+        "host_unload_request_to_stop_observed_ms": 48.8
+      },
+      {
+        "captured_block_frames": 480,
+        "error": "0x88890004",
+        "front_period_frames": 384,
+        "rear_period_frames": 384,
+        "role": "front",
+        "profile": "stable",
+        "player_stopped_seconds": 4.0,
+        "reenumerated": true,
+        "host_unload_request_to_stop_observed_ms": 28.2
+      },
+      {
+        "captured_block_frames": 480,
+        "error": "0x88890004",
+        "front_period_frames": 384,
+        "rear_period_frames": 384,
+        "role": "rear",
+        "profile": "stable",
+        "player_stopped_seconds": 4.0,
+        "reenumerated": true,
+        "host_unload_request_to_stop_observed_ms": 28.0
+      }
+    ],
+    "device_loss_method": "With three pinned virtual endpoints, verify that the source player can stop for four seconds, resume its stream, remove just one endpoint and wait for a device error without a manual stop. Then re-enumerate the remaining endpoints and check the default endpoint. Latency is measured by the supervisory process from host unload request to observed worker termination."
   }
 }

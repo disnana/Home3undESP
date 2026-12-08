@@ -71,6 +71,9 @@ Wine の仮想試験を繰り返す場合は、独立した PulseAudio 環境で
 pactl load-module module-null-sink sink_name=h3_front sink_properties=device.description=H3_Front rate=48000
 pactl load-module module-null-sink sink_name=h3_rear sink_properties=device.description=H3_Rear rate=48000
 python3 scripts/virtual_wasapi.py PATH_TO_WINDOWS_TEST_EXE
+python3 scripts/virtual_wasapi.py PATH_TO_WINDOWS_TEST_EXE --device-loss --json device-loss.json
 ```
+
+切断試験は専用の第 3 端点と前後の出力を作ります。プレーヤーを 4 秒停止しても音声ワーカーが続くことを確認し、再生を再開してから各試行で 1 端点を削除します。手動停止を要求せず、ワーカーの端点エラー・新しい列挙結果・既定端点を確認します。ホストで削除を要求してから停止を観測するまでの時間は、取り込み元 48.8 ms、前方 28.2 ms、後方 28.0 ms でした。3 回とも WASAPI は AUDCLNT_E_DEVICE_INVALIDATED を返しました。[試験条件と結果](results/dual-output-virtual.json)
 
 この測定機は低性能 Windows ノート PC と異なります。Windows 11 での長時間連続再生、DENON / Bluetooth 実機のルーティングと音質、室内での前後発音差、XIAO の配線・ADC / DAC・Wi-Fi 混雑・電力・実時間期限は未検証です。[実機試聴手順](windows.md) · [基板と測定範囲](esp32s3.md)

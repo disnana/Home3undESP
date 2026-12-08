@@ -190,6 +190,11 @@ fn stream_between_named_virtual_endpoints() {
     };
     let _apt = Apartment::new(windows::Win32::System::Com::COINIT_MULTITHREADED).unwrap();
     let devices = platform::endpoints().unwrap();
+    if std::env::var_os("H3_TEST_LIST_ENDPOINTS").is_some() {
+        let names: Vec<_> = devices.iter().map(|d| &d.name).collect();
+        println!("H3_ACTIVE_RENDER {}", serde_json::json!(names));
+        return;
+    }
     for d in &devices {
         println!("Render endpoint: {}", d.name);
     }
@@ -204,6 +209,10 @@ fn stream_between_named_virtual_endpoints() {
     };
     let probe = std::env::var_os("H3_TEST_PROBE").is_some();
     let dual = std::env::var_os("H3_TEST_DIRECT").is_some();
+    let device_loss = std::env::var("H3_TEST_DEVICE_LOSS").ok();
+    if let Some(role) = &device_loss {
+        assert!(dual && ["source", "front", "rear"].contains(&role.as_str()));
+    }
     let change_delay = std::env::var("H3_TEST_LIVE_DELAY")
         .ok()
         .map(|s| s.parse::<u32>().unwrap());
@@ -246,9 +255,55 @@ fn stream_between_named_virtual_endpoints() {
     }
     let cpu = h3_metrics::sample().unwrap();
     let start = std::time::Instant::now();
-    if probe {
+    if device_loss.is_some() {
+        assert!(
+            live.frames.load(Relaxed) > 0 && !worker.is_finished(),
+            "no active WASAPI capture session"
+        );
+        assert!(
+            live.period.load(Relaxed) > 0 && (!dual || live.front_period.load(Relaxed) > 0),
+            "requested render endpoints did not initialize"
+        );
+    }
+    if probe || device_loss.is_some() {
         println!("H3_PROBE_READY");
         std::io::Write::flush(&mut std::io::stdout()).unwrap();
+    }
+    if let Some(role) = device_loss {
+        // The controlling test stops the source player, verifies the worker
+        // stays alive, then removes one owned endpoint. Never request stop here.
+        while !worker.is_finished() && start.elapsed() < Duration::from_secs(25) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            worker.is_finished(),
+            "worker is still running after endpoint removal"
+        );
+        let error = worker
+            .join()
+            .expect("audio thread panicked")
+            .expect_err("audio returned normally without a device-loss error");
+        assert!(
+            !live.stop.load(Relaxed),
+            "a manual stop invalidated the loss trial"
+        );
+        let hresult = error.to_ascii_lowercase();
+        assert!(
+            hresult.contains("0x88890004")
+                || hresult.contains("0x88890026")
+                || error.contains("端点または既定経路が変わりました")
+                || error.contains("端点からの通知が途切れました"),
+            "unexpected audio error: {error}"
+        );
+        println!(
+            "H3_DEVICE_LOSS_STOP {}",
+            serde_json::json!({
+                "role": role, "error": error, "captured_block_frames": live.frames.load(Relaxed),
+                "rear_period_frames": live.period.load(Relaxed), "front_period_frames": live.front_period.load(Relaxed)
+            })
+        );
+        std::io::Write::flush(&mut std::io::stdout()).unwrap();
+        return;
     }
     for i in 0..if probe { 550 } else { 200 } {
         thread::sleep(Duration::from_millis(25));

@@ -1,7 +1,7 @@
 """Test WASAPI on an isolated Wine/PulseAudio server with named null sinks."""
 import argparse
 from array import array
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import dataclass
 import json
 import math
@@ -37,6 +37,103 @@ def null_endpoint(name):
         if sink["name"] == name and sink["driver"] == "module-null-sink.c":
             return f"Speakers ({sink['description']})"
     raise ValueError(f"Missing PulseAudio null sink {name}")
+
+
+@contextmanager
+def removable_null_sink(name):
+    module = int(subprocess.check_output([
+        "pactl", "load-module", "module-null-sink", "sink_name=" + name,
+        "sink_properties=device.description=" + name, "rate=48000"
+    ], text=True, timeout=8))
+
+    def remove():
+        nonlocal module
+        if module is not None:
+            subprocess.run(["pactl", "unload-module", str(module)], check=True, timeout=8)
+            module = None
+
+    try:
+        yield remove
+    finally:
+        remove()
+
+
+def wait_marker(worker, log, tag, deadline):
+    while True:
+        contents = log.read_text(errors="replace")
+        for line in contents.splitlines():
+            if line == tag or line.startswith(tag + " "):
+                return line[len(tag):].strip()
+        if worker.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError(f"Worker did not report {tag}:\n{contents}")
+        time.sleep(0.02)
+
+
+def require_playing(worker, log, seconds):
+    try:
+        worker.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        if "H3_DEVICE_LOSS_STOP " not in log.read_text(errors="replace"):
+            return
+    raise RuntimeError("Audio stopped with all endpoints present:\n" + log.read_text(errors="replace"))
+
+
+def device_loss_trial(tmp, exe, role, profile):
+    """Observe natural WASAPI failure after a single pinned endpoint disappears."""
+    roles = ("source", "front", "rear")
+    timeout = 3.0
+    idle = timeout + 1.0
+    previous_default = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
+    names = {r: f"h3_loss_{os.getpid()}_{role}_{r}" for r in roles}
+    cmd = ["wine", exe, "stream_between_named_virtual_endpoints", "--ignored", "--nocapture"]
+    tmp.mkdir(exist_ok=True, parents=True)
+    log = tmp / "stream.log"
+    with ExitStack() as scope:
+        removers = {r: scope.enter_context(removable_null_sink(n)) for r, n in names.items()}
+        windows_names = {r: null_endpoint(n) for r, n in names.items()}
+        env = dict(os.environ, H3_TEST_FRONT=windows_names["source"], H3_TEST_DIRECT=windows_names["front"],
+                   H3_TEST_REAR=windows_names["rear"], H3_TEST_PROFILE=profile, H3_TEST_DEVICE_LOSS=role)
+        bed = ["pacat", "--playback", "--device=" + names["source"], "--rate=48000", "--channels=2",
+               "--format=s16le", "--latency-msec=20", "--raw", "/dev/zero"]
+        with log.open("w") as out, background(bed) as player, background(
+            cmd, env=env, stdout=out, stderr=subprocess.STDOUT
+        ) as worker:
+            wait_marker(worker, log, "H3_PROBE_READY", time.monotonic() + 30)
+            require_playing(worker, log, 0.3)  # active playback of digital silence
+            if player.poll() is not None:
+                raise RuntimeError("Source player exited before the idle check")
+            player.terminate()
+            player.wait(timeout=5)
+            # Idle longer than the allowed device loss response: a simple
+            # no-packets watchdog would already have stopped a legitimate session.
+            require_playing(worker, log, idle)
+            with background(bed) as resumed:
+                require_playing(worker, log, 0.3)
+                if resumed.poll() is not None:
+                    raise RuntimeError("Source player did not resume")
+                if subprocess.check_output(["pactl", "get-default-sink"], text=True).strip() != previous_default:
+                    raise RuntimeError("The default endpoint changed while arming the test")
+                start = time.monotonic()
+                removers[role]()
+                payload = wait_marker(worker, log, "H3_DEVICE_LOSS_STOP", start + timeout)
+                elapsed = time.monotonic() - start
+            if worker.wait(timeout=8):
+                raise RuntimeError(log.read_text(errors="replace"))
+        stopped = json.loads(payload)
+        if stopped["role"] != role or elapsed > timeout:
+            raise RuntimeError(f"Unexpected response for {role} after {elapsed:.3f} s: {stopped}")
+        # Re-enumerate through Windows in a fresh process, as a new manual
+        # session would. The other two real endpoints must still be available.
+        query = subprocess.run(cmd, env=dict(env, H3_TEST_LIST_ENDPOINTS="1"), text=True,
+                               capture_output=True, check=True, timeout=20)
+        active = json.loads(next(line.removeprefix("H3_ACTIVE_RENDER ") for line in query.stdout.splitlines()
+                                 if line.startswith("H3_ACTIVE_RENDER ")))
+        if any((name in active) != (r != role) for r, name in windows_names.items()):
+            raise RuntimeError(f"Unexpected Windows endpoint list after removing {role}: {active}")
+        if subprocess.check_output(["pactl", "get-default-sink"], text=True).strip() != previous_default:
+            raise RuntimeError("Device loss also changed the default endpoint")
+        return dict(stopped, profile=profile, player_stopped_seconds=idle, reenumerated=True,
+                    host_unload_request_to_stop_observed_ms=round(elapsed*1000, 1))
 
 
 @contextmanager
@@ -264,27 +361,39 @@ def arrival_trial(tmp, exe, bus, front, rear, profile=None, dual_step=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe")
-    parser.add_argument("--profile", choices=["both", "standard", "bluetooth", "stable"], default="both")
+    parser.add_argument("--profile", choices=["both", "standard", "bluetooth", "stable"])
     parser.add_argument("--rear", default="h3_rear", help="null sink used by the music test")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--recordings", type=Path, help="retain the raw monitor recordings and WASAPI log for each trial")
     parser.add_argument("--reverse", action="store_true", help="measure Bluetooth first")
     parser.add_argument("--arrival", action="store_true", help="measure arrivals on one four-channel bus")
     parser.add_argument("--dual-sync", action="store_true", help="capture a third endpoint, render front/rear, change front delay by 120 ms live")
+    parser.add_argument("--device-loss", action="store_true",
+                        help="remove each pinned virtual endpoint after pausing its source player (default profile: stable)")
     parser.add_argument("--front-rate", type=int, choices=[44100, 48000], default=48000,
                         help="front endpoint rate on the four-channel test bus")
     args = parser.parse_args()
     if args.rear == "h3_front":
         parser.error("The two test monitors must be different")
+    if args.device_loss and (args.arrival or args.dual_sync):
+        parser.error("--device-loss uses independent removable endpoints")
     null_endpoint("h3_front")
     null_endpoint(args.rear)
-    profiles = ["standard", "bluetooth"] if args.profile == "both" else [args.profile]
+    profile = args.profile or ("stable" if args.device_loss else "both")
+    profiles = ["standard", "bluetooth"] if profile == "both" else [profile]
     if args.reverse:
         profiles.reverse()
     with (nullcontext(args.recordings) if args.recordings else TemporaryDirectory()) as directory:
         tmp = Path(directory)
         tmp.mkdir(parents=True, exist_ok=True)
-        if args.arrival or args.dual_sync:
+        if args.device_loss:
+            rows = []
+            for p in profiles:
+                for role in ("source", "front", "rear"):
+                    row = device_loss_trial(tmp / p / role, args.exe, role, p)
+                    rows.append(row)
+                    print(f"{p} / {role}: {row['host_unload_request_to_stop_observed_ms']} ms", flush=True)
+        elif args.arrival or args.dual_sync:
             with paired_sinks(args.front_rate) as endpoints:
                 zero = arrival_trial(tmp, args.exe, *endpoints)
                 rows = []
